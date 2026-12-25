@@ -217,10 +217,16 @@ func (s *Server) handleLibraryStatus(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	var archQueue any
+	if s.archiveMgr != nil {
+		archQueue = s.archiveMgr.Status()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"scan":              scanSt,
 		"thumbReadyCount":   thumbReady,
 		"thumbPendingCount": thumbPending,
+		"archiveQueue":      archQueue,
 	})
 }
 

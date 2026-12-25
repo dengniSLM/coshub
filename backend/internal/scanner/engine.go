@@ -44,6 +44,7 @@ type Engine struct {
 	logger    *slog.Logger
 
 	mu      sync.Mutex
+	execMu  sync.Mutex // 串行化全库扫描与单 Coser 定向同步，避免并发写库冲突
 	status  ScanStatus
 	onAfter func() // 扫描完成后触发的回调（例如唤醒缩略图生成队列）
 }
@@ -158,6 +159,9 @@ type dirSnapshot struct {
 }
 
 func (e *Engine) runInternal(ctx context.Context, mode string, _ bool) (retErr error) {
+	e.execMu.Lock()
+	defer e.execMu.Unlock()
+
 	start := time.Now()
 	var hook func()
 
@@ -710,4 +714,67 @@ func toMediaInput(albumID int64, sectionID *int64, mf rawFileEntry) store.Upsert
 		FileSizeBytes: mf.sizeBytes,
 		FileMtime:     mf.mtime,
 	}
+}
+
+// SyncCoserByID 针对单个 Coser 目录执行极速定向增量同步（用于单个压缩包解压落盘后的毫秒级实时入库与封面唤醒）
+func (e *Engine) SyncCoserByID(ctx context.Context, coserID int64) error {
+	if e.store == nil {
+		return fmt.Errorf("数据库未连接")
+	}
+
+	e.execMu.Lock()
+	defer e.execMu.Unlock()
+
+	coserDetail, err := e.store.GetCoserDetail(ctx, coserID)
+	if err != nil {
+		return fmt.Errorf("查询目标 Coser 失败: %w", err)
+	}
+
+	dirName := coserDetail.DirName
+	absPath := filepath.Join(e.mediaRoot, dirName)
+	info, err := os.Stat(absPath)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("Coser 目录不可访问 (%s): %w", absPath, err)
+	}
+
+	existingMtimes, _ := e.store.GetAlbumDirMtimes(ctx)
+	tr := &scanTracker{
+		mode:           ScanModeIncremental,
+		existingMtimes: existingMtimes,
+	}
+
+	parsedCoser := ParseCoserDir(dirName)
+	coserTree, err := e.buildDirSnapshot(ctx, absPath, dirName, dirName, tr)
+	if err != nil {
+		return err
+	}
+
+	if err := e.persistArchivesAndJunk(ctx, coserID, coserTree, "", tr); err != nil {
+		return err
+	}
+	if len(coserTree.media) > 0 {
+		if err := e.persistLeafAlbum(ctx, coserID, parsedCoser, nil, coserTree, "散图合集", tr); err != nil {
+			return err
+		}
+	}
+	for idx, child := range coserTree.subDirs {
+		if !child.hasMediaInSubtree {
+			continue
+		}
+		if err := e.classifyAndPersistNode(ctx, coserID, parsedCoser, nil, child, 1, idx, tr); err != nil {
+			return err
+		}
+	}
+
+	if err := e.store.RefreshAggregatesAndDefaults(ctx); err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	hook := e.onAfter
+	e.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return nil
 }

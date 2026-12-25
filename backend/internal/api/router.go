@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dengniSLM/coshub/backend/internal/archive"
 	"github.com/dengniSLM/coshub/backend/internal/config"
 	"github.com/dengniSLM/coshub/backend/internal/media"
 	"github.com/dengniSLM/coshub/backend/internal/scanner"
@@ -21,12 +22,23 @@ import (
 
 // Server 封装 HTTP 路由与依赖组件
 type Server struct {
-	cfg       config.Config
-	store     *store.Store
-	scanner   *scanner.Engine
-	media     *media.Processor
-	logger    *slog.Logger
-	startedAt time.Time
+	cfg        config.Config
+	store      *store.Store
+	scanner    *scanner.Engine
+	media      *media.Processor
+	archiveMgr *archive.Manager
+	logger     *slog.Logger
+	startedAt  time.Time
+}
+
+// RouterOption 定义可选的 Server 依赖注入项
+type RouterOption func(*Server)
+
+// WithArchiveManager 为 HTTP 服务注入双层归档自动解压队列管理器
+func WithArchiveManager(mgr *archive.Manager) RouterOption {
+	return func(s *Server) {
+		s.archiveMgr = mgr
+	}
 }
 
 // HealthResponse 定义健康检查返回结构
@@ -44,7 +56,7 @@ type HealthResponse struct {
 }
 
 // NewRouter 构建全局 Chi 路由器，挂载 API 与静态前端 SPA 处理器
-func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media.Processor, logger *slog.Logger) http.Handler {
+func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media.Processor, logger *slog.Logger, opts ...RouterOption) http.Handler {
 	srv := &Server{
 		cfg:       cfg,
 		store:     st,
@@ -52,6 +64,11 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		media:     mp,
 		logger:    logger,
 		startedAt: time.Now(),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(srv)
+		}
 	}
 
 	r := chi.NewRouter()
@@ -92,6 +109,9 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Post("/library/scan", srv.handleTriggerScan)
 		apiRouter.Get("/library/status", srv.handleLibraryStatus)
 		apiRouter.Get("/library/archives", srv.handleListArchives)
+		apiRouter.Post("/library/archives/extract", srv.handleEnqueueArchiveExtract)
+		apiRouter.Post("/library/archives/cancel", srv.handleCancelArchiveExtract)
+		apiRouter.Get("/library/archives/jobs", srv.handleGetArchiveExtractJobs)
 		apiRouter.Get("/library/archives/logs", srv.handleListArchiveExtractionLogs)
 		apiRouter.Get("/library/passwords", srv.handleListArchivePasswords)
 		apiRouter.Post("/library/passwords", srv.handleUpsertArchivePassword)
