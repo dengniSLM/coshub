@@ -3,6 +3,7 @@ import ExploreView from '@/views/ExploreView.vue'
 import CosersView from '@/views/CosersView.vue'
 import CoserDetailView from '@/views/CoserDetailView.vue'
 import AlbumsView from '@/views/AlbumsView.vue'
+import AlbumDetailView from '@/views/AlbumDetailView.vue'
 import LibraryView from '@/views/LibraryView.vue'
 import PlaceholderView from '@/views/PlaceholderView.vue'
 
@@ -36,11 +37,7 @@ const router = createRouter({
     {
       path: '/albums/:id',
       name: 'album-detail',
-      component: PlaceholderView,
-      props: {
-        title: '套图双模阅读器（P1-6 即将接入）',
-        subtitle: '网格缩略图挑图、灯箱画廊缩放翻页、条漫连续纵向流与内置视频连播器将在下一步接入。',
-      },
+      component: AlbumDetailView,
     },
     {
       path: '/favorites',
