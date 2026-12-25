@@ -24,7 +24,7 @@ func TestHealthEndpoint(t *testing.T) {
 
 	cfg := config.Config{
 		Env:        "test",
-		Port:       8095,
+		Port:       38095,
 		MediaRoot:  mediaDir,
 		CacheRoot:  cacheDir,
 		WebDistDir: filepath.Join(t.TempDir(), "nonexistent"),

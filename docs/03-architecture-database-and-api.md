@@ -6,7 +6,7 @@
 
 ## 一、整体系统架构拓扑
 
-CosHub 采用 **前后端单容器一体化打包 + 复用宿主机公共 PostgreSQL 17.5** 的轻量高内聚架构，仅监听家庭内网端口（规划为 `8095`），不暴露任何公网入口。
+CosHub 采用 **前后端单容器一体化打包 + 复用宿主机公共 PostgreSQL 17.5** 的轻量高内聚架构，仅监听家庭内网端口（规划为 `38095`），不暴露任何公网入口。
 
 ```mermaid
 flowchart TB
@@ -16,7 +16,7 @@ flowchart TB
     end
 
     subgraph NAS["绿联 NAS (DXP4800PLUS · 192.168.9.6 · linux/amd64)"]
-        subgraph CosHubContainer["Docker 容器: coshub (:8095, user 1000:10)"]
+        subgraph CosHubContainer["Docker 容器: coshub (:38095, user 1000:10)"]
             WebStatic["内置 Vue 3 静态前端资源"]
             GoAPI["Go 核心服务 (Chi Router)"]
             Scanner["多目录启发式扫描器 & 魔数嗅探"]
@@ -37,8 +37,8 @@ flowchart TB
         CacheVol[("独立衍生缓存卷<br>/volume1/Develop/coshub/cache<br>(RAID1 + 双 NVMe SSD bcache)")]
     end
 
-    PC -- "HTTP (:8095) 免登录直连" --> GoAPI
-    Mobile -- "HTTP (:8095) 免登录直连" --> GoAPI
+    PC -- "HTTP (:38095) 免登录直连" --> GoAPI
+    Mobile -- "HTTP (:38095) 免登录直连" --> GoAPI
     GoAPI -- "pgx 连接池" --> PG
     Scanner -- "扫描读取 / 可选清理广告" --> SourceVol
     GoAPI -- "原图 & HTTP 206 Range 视频直出" --> SourceVol
@@ -278,13 +278,13 @@ services:
     devices:
       - /dev/dri:/dev/dri
     ports:
-      # 仅绑定宿主机 8095 端口供家庭内网与 WireGuard 访问，严禁配置 NPM 公网反代
-      - "8095:8095"
+      # 仅绑定宿主机 38095 端口供家庭内网与 WireGuard 访问，严禁配置 NPM 公网反代
+      - "38095:38095"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       - TZ=Asia/Shanghai
-      - PORT=8095
+      - PORT=38095
       - MEDIA_ROOT=/data/cosplay
       - CACHE_ROOT=/app/cache
       - DATABASE_URL=postgres://coshub:${DB_PASSWORD}@host.docker.internal:43637/coshub?sslmode=disable
@@ -316,7 +316,7 @@ docker save local/coshub:latest | ssh nas 'docker load && cd /volume1/Develop/co
 - [ ] 实现**多目录启发式扫描引擎**（Coser 提取、二级分类穿透、`正片/自拍/SP` 子分组聚合、自然排序、无后缀归档魔数识别、垃圾文件隔离）；
 - [ ] 实现 `libvips` L1 缩略图后台并发队列、L2 预览图按需生成缓存、L3 原图直出与视频 HTTP 206 Range 直出播放；
 - [ ] 完成前端 **Coser 馆**、**作品库（按主题搜索）**、**套图网格页** 及 **灯箱 / 条漫双模式阅读器**；
-- [ ] 打包 `linux/amd64` 容器部署至 NAS `:8095`，真机验证 `14.1 万` 张图的扫描与看图流畅度。
+- [ ] 打包 `linux/amd64` 容器部署至 NAS `:38095`，真机验证 `14.1 万` 张图的扫描与看图流畅度。
 
 ### Phase 2：个性化收藏、阅读记忆与元数据微调
 - [ ] 实现**三级收藏体系**（Coser、套图、单张神图/视频）与独立的**「精选墙」瀑布流画廊**；

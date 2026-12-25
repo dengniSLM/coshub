@@ -23,6 +23,6 @@ echo "==> [3/4] 通过 SSH 流式压缩传输镜像至 NAS (${NAS_HOST})..."
 docker save "${IMAGE_TAG}" | gzip -1 | ssh "${NAS_HOST}" "gunzip | docker load"
 
 echo "==> [4/4] 启动/滚动更新 NAS 上的 coshub 容器并校验健康状态..."
-ssh "${NAS_HOST}" "cd '${REMOTE_DIR}' && docker compose up -d && sleep 3 && docker ps --filter name=coshub && curl -fsS http://127.0.0.1:8095/api/v1/health && echo ''"
+ssh "${NAS_HOST}" "cd '${REMOTE_DIR}' && docker compose up -d && sleep 3 && docker ps --filter name=coshub && curl -fsS http://127.0.0.1:38095/api/v1/health && echo ''"
 
-echo "==> 部署完成！内网与 WireGuard 直连地址: http://192.168.9.6:8095"
+echo "==> 部署完成！内网与 WireGuard 直连地址: http://192.168.9.6:38095"

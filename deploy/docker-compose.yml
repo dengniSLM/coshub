@@ -12,12 +12,12 @@ services:
     devices:
       - /dev/dri:/dev/dri
     ports:
-      - "${PORT:-8095}:8095"
+      - "${PORT:-38095}:38095"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      - PORT=8095
+      - PORT=38095
       - ENV=${ENV:-production}
       - MEDIA_ROOT=/data/cosplay
       - CACHE_ROOT=/app/cache

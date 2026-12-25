@@ -32,7 +32,7 @@
 | **媒体处理** | `libvips` (`govips`) + `FFmpeg` + `7zz` | 极速低内存 WebP 双级缩略图生成、Intel VAAPI 核显视频抽帧/转码、归档文件头嗅探 |
 | **前端应用** | Vue 3 + TypeScript + Vite + Tailwind CSS | 虚拟滚动列表、灯箱/条漫双模阅读器、Pinia 状态管理、PWA 移动端适配 |
 | **数据存储** | PostgreSQL `17.5` (`pg_trgm`) | 复用 NAS 现有公共 PG 容器（`host.docker.internal:43637`，独立 `coshub` 库） |
-| **部署形态** | Docker Compose (`linux/amd64`) | 部署于 `/volume1/Develop/coshub`，遵循绿联 `ugacl` 规范（`user: "1000:10"`），端口 `8095` |
+| **部署形态** | Docker Compose (`linux/amd64`) | 部署于 `/volume1/Develop/coshub`，遵循绿联 `ugacl` 规范（`user: "1000:10"`），端口 `38095` |
 
 ---
 
@@ -49,7 +49,8 @@ coshub/
 │   ├── 01-product-and-ux.md                         # 产品功能与双端（PC + 手机）交互设计
 │   ├── 02-directory-parser-and-media-pipeline.md    # 多目录解析引擎、媒体缓存管道与二期解压设计
 │   ├── 03-architecture-database-and-api.md          # 系统架构、PostgreSQL 表结构、API 与部署路线图
-│   └── 04-phase1-implementation-plan.md             # 第一阶段（Phase 1 MVP）7 个子任务细化实施计划
+│   ├── 04-phase1-implementation-plan.md             # 第一阶段（Phase 1 MVP）7 个子任务细化实施计划
+│   └── 05-phase2-implementation-plan.md             # 第二阶段（Phase 2 个性化体验）6 个子任务细化实施计划
 ├── backend/                                         # [待建] Go 后端工程目录
 │   ├── cmd/coshub/main.go                           # 服务启动入口
 │   ├── internal/

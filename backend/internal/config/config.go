@@ -22,7 +22,7 @@ type Config struct {
 func Load() Config {
 	return Config{
 		Env:          getEnv("ENV", "production"),
-		Port:         getEnvInt("PORT", 8095),
+		Port:         getEnvInt("PORT", 38095),
 		MediaRoot:    getEnv("MEDIA_ROOT", "/data/cosplay"),
 		CacheRoot:    getEnv("CACHE_ROOT", "/app/cache"),
 		WebDistDir:   getEnv("WEB_DIST_DIR", "/app/web/dist"),
