@@ -49,4 +49,6 @@ COPY --from=web-builder /build/web/dist /app/web/dist
 
 EXPOSE 8095
 USER 1000:10
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/app/coshub", "-healthcheck"]
 ENTRYPOINT ["/app/coshub"]
