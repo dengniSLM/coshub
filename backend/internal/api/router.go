@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dengniSLM/coshub/backend/internal/config"
+	"github.com/dengniSLM/coshub/backend/internal/scanner"
 	"github.com/dengniSLM/coshub/backend/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -21,6 +22,7 @@ import (
 type Server struct {
 	cfg       config.Config
 	store     *store.Store
+	scanner   *scanner.Engine
 	logger    *slog.Logger
 	startedAt time.Time
 }
@@ -40,10 +42,11 @@ type HealthResponse struct {
 }
 
 // NewRouter 构建全局 Chi 路由器，挂载 API 与静态前端 SPA 处理器
-func NewRouter(cfg config.Config, st *store.Store, logger *slog.Logger) http.Handler {
+func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, logger *slog.Logger) http.Handler {
 	srv := &Server{
 		cfg:       cfg,
 		store:     st,
+		scanner:   sc,
 		logger:    logger,
 		startedAt: time.Now(),
 	}
@@ -57,6 +60,21 @@ func NewRouter(cfg config.Config, st *store.Store, logger *slog.Logger) http.Han
 
 	r.Route("/api/v1", func(apiRouter chi.Router) {
 		apiRouter.Get("/health", srv.handleHealth)
+
+		apiRouter.Get("/explore/overview", srv.handleExploreOverview)
+		apiRouter.Get("/explore/search", srv.handleGlobalSearch)
+
+		apiRouter.Get("/cosers", srv.handleListCosers)
+		apiRouter.Get("/cosers/{id}", srv.handleGetCoserDetail)
+
+		apiRouter.Get("/albums", srv.handleListAlbums)
+		apiRouter.Get("/albums/{id}", srv.handleGetAlbumDetail)
+
+		apiRouter.Post("/library/scan", srv.handleTriggerScan)
+		apiRouter.Get("/library/status", srv.handleLibraryStatus)
+		apiRouter.Get("/library/archives", srv.handleListArchives)
+		apiRouter.Get("/library/junk-files", srv.handleListJunkFiles)
+
 		apiRouter.NotFound(func(w http.ResponseWriter, req *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{
 				"error": "接口路径不存在: " + req.URL.Path,
