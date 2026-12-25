@@ -470,7 +470,7 @@ onBeforeUnmount(() => {
 
       <!-- 子分组切换栏与媒体类型过滤 -->
       <section class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div class="smooth-x-scroll flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
             type="button"
             class="shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   X,
@@ -57,12 +57,32 @@ const emit = defineEmits<{
   avatarUpdated: [mediaId: number]
 }>()
 
+// 画轨帧间距（px），模仿原生相册翻页时的黑色呼吸间隙
+const SLIDE_GAP = 20
+const SWIPE_ANIM_MS = 260
+
 const currentIndex = ref(props.startIndex)
 const useOriginal = ref(false)
-const imgLoading = ref(true)
+const loadedKeys = reactive(new Set<string>())
+
+// 当前激活图片的缩放与漫游状态
 const scale = ref(1)
 const translateX = ref(0)
 const translateY = ref(0)
+const isZoomTransition = ref(false)
+
+// 三槽位横向虚拟画轨与下拉关闭跟手状态
+const stageRef = ref<HTMLElement | null>(null)
+const stageWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200)
+const trackOffsetX = ref(0)
+const isTrackAnimating = ref(false)
+const pullDownY = ref(0)
+const isPullAnimating = ref(false)
+
+let pendingTargetIndex: number | null = null
+let trackAnimTimer: ReturnType<typeof setTimeout> | null = null
+let stageResizeObserver: ResizeObserver | null = null
+
 const showControls = ref(true)
 const showFilmstrip = ref(true)
 const slideshowPlaying = ref(false)
@@ -76,31 +96,73 @@ const playbackRate = ref(1)
 const videoEl = ref<HTMLVideoElement | null>(null)
 let lastSavedVideoSec = 0
 
-// 鼠标拖拽与触屏手势状态
-const isDragging = ref(false)
-let dragStartX = 0
-let dragStartY = 0
+// 手势追踪（统一支持单指触屏与桌面鼠标拖拽）
+type GestureAxis = 'none' | 'undetermined' | 'x' | 'y' | 'pan' | 'pinch'
+let gestureAxis: GestureAxis = 'none'
+let pointerActive = false
+let pointerStartX = 0
+let pointerStartY = 0
 let startTransX = 0
 let startTransY = 0
+let movedDistance = 0
 
-let touchStartX = 0
-let touchStartY = 0
+// 速度采样队列（取最近 90ms 窗口计算轻拨初速度 px/ms）
+interface VelocitySample {
+  x: number
+  y: number
+  t: number
+}
+let velocitySamples: VelocitySample[] = []
+
 let initialPinchDist = 0
 let initialPinchScale = 1
 let lastTapAt = 0
+
+// Mac 触控板双指横向滚动累积与防抖
+let wheelAccumX = 0
+let wheelResetTimer: ReturnType<typeof setTimeout> | null = null
+let wheelCooldownUntil = 0
 
 let slideshowTimer: ReturnType<typeof setInterval> | null = null
 const filmstripRef = ref<HTMLElement | null>(null)
 
 const currentItem = computed(() => props.items[currentIndex.value] ?? null)
+const slideStride = computed(() => Math.max(320, stageWidth.value) + SLIDE_GAP)
+
+// 同时驻留 prev / current / next 三个槽位，保证相邻图片提前解码就绪、跟手滑动立即可见
+interface VirtualSlide {
+  index: number
+  offset: -1 | 0 | 1
+  item: MediaItem
+}
+
+const virtualSlides = computed<VirtualSlide[]>(() => {
+  const out: VirtualSlide[] = []
+  const cur = currentIndex.value
+  for (const offset of [-1, 0, 1] as const) {
+    const idx = cur + offset
+    if (idx >= 0 && idx < props.items.length) {
+      out.push({
+        index: idx,
+        offset,
+        item: props.items[idx],
+      })
+    }
+  }
+  return out
+})
 
 const effectiveAlbumId = computed(() => props.albumId || currentItem.value?.albumId || 0)
 const effectiveCoserId = computed(() => props.coserId || currentItem.value?.coserId || 0)
 
-const currentImageSrc = computed(() => {
-  const item = currentItem.value
-  if (!item || item.mediaType !== 'image') return ''
-  return useOriginal.value ? mediaOriginalUrl(item.id) : mediaPreviewUrl(item.id)
+const backdropOpacity = computed(() => {
+  if (pullDownY.value <= 0) return 0.96
+  return Math.max(0.35, 0.96 - pullDownY.value / 420)
+})
+
+const pullDownScale = computed(() => {
+  if (pullDownY.value <= 0) return 1
+  return Math.max(0.82, 1 - pullDownY.value / 1100)
 })
 
 const currentVideoSrc = computed(() => {
@@ -108,6 +170,27 @@ const currentVideoSrc = computed(() => {
   if (!item || item.mediaType !== 'video') return ''
   return mediaStreamUrl(item.id, forceTranscode.value)
 })
+
+function slideImageSrc(slide: VirtualSlide): string {
+  if (slide.item.mediaType !== 'image') return mediaThumbUrl(slide.item.id)
+  if (slide.offset === 0 && useOriginal.value) {
+    return mediaOriginalUrl(slide.item.id)
+  }
+  return mediaPreviewUrl(slide.item.id)
+}
+
+function slideLoadKey(slide: VirtualSlide): string {
+  const origFlag = slide.offset === 0 && useOriginal.value ? 'orig' : 'prev'
+  return `${slide.item.id}-${origFlag}`
+}
+
+function markSlideLoaded(slide: VirtualSlide) {
+  loadedKeys.add(slideLoadKey(slide))
+}
+
+function isSlideLoaded(slide: VirtualSlide): boolean {
+  return loadedKeys.has(slideLoadKey(slide))
+}
 
 function showToast(msg: string) {
   toastMessage.value = msg
@@ -117,40 +200,116 @@ function showToast(msg: string) {
   }, 2200)
 }
 
-function resetTransform() {
+function resetTransform(animated = false) {
+  isZoomTransition.value = animated
   scale.value = 1
   translateX.value = 0
   translateY.value = 0
+  if (animated) {
+    setTimeout(() => {
+      isZoomTransition.value = false
+    }, 200)
+  }
+}
+
+// 若上一段滑页过渡尚未结束，立即无损结算到位（保障连续快划或连按方向键丝滑不丢帧）
+function settlePendingTrackAnimation() {
+  if (trackAnimTimer) {
+    clearTimeout(trackAnimTimer)
+    trackAnimTimer = null
+  }
+  isTrackAnimating.value = false
+  if (pendingTargetIndex !== null) {
+    const target = pendingTargetIndex
+    pendingTargetIndex = null
+    flushCurrentVideoProgress()
+    trackOffsetX.value = 0
+    currentIndex.value = target
+  }
+}
+
+// 带 GPU 阻尼滑轨动画翻到相邻上一张(-1)或下一张(+1)
+function animateStep(dir: -1 | 1, startFromCurrentOffset = false) {
+  settlePendingTrackAnimation()
+  const targetIdx = currentIndex.value + dir
+  if (targetIdx < 0 || targetIdx >= props.items.length) {
+    if (dir === 1 && slideshowPlaying.value) {
+      stopSlideshow()
+    }
+    snapBackTrack()
+    return
+  }
+
+  if (scale.value > 1) {
+    resetTransform(false)
+  }
+  if (!startFromCurrentOffset) {
+    trackOffsetX.value = 0
+  }
+
+  pendingTargetIndex = targetIdx
+  // 确保起始帧已提交后再开启 transition 滑向目标槽位
+  requestAnimationFrame(() => {
+    isTrackAnimating.value = true
+    trackOffsetX.value = -dir * slideStride.value
+    trackAnimTimer = setTimeout(() => {
+      settlePendingTrackAnimation()
+    }, SWIPE_ANIM_MS)
+  })
+}
+
+function snapBackTrack() {
+  if (trackAnimTimer) {
+    clearTimeout(trackAnimTimer)
+    trackAnimTimer = null
+  }
+  pendingTargetIndex = null
+  isTrackAnimating.value = true
+  trackOffsetX.value = 0
+  trackAnimTimer = setTimeout(() => {
+    isTrackAnimating.value = false
+  }, 220)
 }
 
 function goTo(idx: number) {
   if (props.items.length === 0) return
+  settlePendingTrackAnimation()
   const clamped = Math.max(0, Math.min(props.items.length - 1, idx))
   if (clamped === currentIndex.value) return
+  const diff = clamped - currentIndex.value
+  if (diff === 1 || diff === -1) {
+    animateStep(diff)
+    return
+  }
   flushCurrentVideoProgress()
+  trackOffsetX.value = 0
   currentIndex.value = clamped
 }
 
 function prev() {
   if (currentIndex.value > 0) {
-    goTo(currentIndex.value - 1)
+    animateStep(-1)
   }
 }
 
 function next() {
   if (currentIndex.value < props.items.length - 1) {
-    goTo(currentIndex.value + 1)
+    animateStep(1)
   } else if (slideshowPlaying.value) {
     stopSlideshow()
   }
 }
 
 function preloadNeighbors(idx: number) {
-  for (const offset of [-1, 1, 2]) {
+  for (const offset of [-2, -1, 1, 2, 3]) {
     const target = props.items[idx + offset]
     if (target && target.mediaType === 'image') {
       const preImg = new Image()
+      preImg.decoding = 'async'
       preImg.src = mediaPreviewUrl(target.id)
+      preImg.onload = () => {
+        loadedKeys.add(`${target.id}-prev`)
+      }
     }
   }
 }
@@ -160,15 +319,17 @@ function scrollFilmstripToActive() {
     const container = filmstripRef.value
     if (!container) return
     const activeBtn = container.querySelector<HTMLElement>(`[data-idx="${currentIndex.value}"]`)
-    activeBtn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+    if (!activeBtn) return
+    const targetLeft =
+      activeBtn.offsetLeft - container.clientWidth / 2 + activeBtn.clientWidth / 2
+    container.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' })
   })
 }
 
 watch(currentIndex, (idx) => {
-  resetTransform()
+  resetTransform(false)
   useOriginal.value = false
   forceTranscode.value = false
-  imgLoading.value = true
   lastSavedVideoSec = 0
   preloadNeighbors(idx)
   scrollFilmstripToActive()
@@ -176,10 +337,6 @@ watch(currentIndex, (idx) => {
   if (item) {
     emit('pageChange', idx, item)
   }
-})
-
-watch(useOriginal, () => {
-  imgLoading.value = true
 })
 
 async function handleToggleFavorite() {
@@ -209,46 +366,241 @@ async function handleSetCoserAvatar() {
 }
 
 function zoomBy(delta: number) {
+  isZoomTransition.value = true
   const nextScale = Math.min(5, Math.max(1, Number((scale.value + delta).toFixed(2))))
   scale.value = nextScale
   if (nextScale === 1) {
     translateX.value = 0
     translateY.value = 0
   }
+  setTimeout(() => {
+    isZoomTransition.value = false
+  }, 160)
 }
 
 function toggleDoubleZoom() {
+  if (currentItem.value?.mediaType !== 'image') return
   if (scale.value > 1) {
-    resetTransform()
+    resetTransform(true)
   } else {
+    isZoomTransition.value = true
     scale.value = 2.5
+    setTimeout(() => {
+      isZoomTransition.value = false
+    }, 200)
   }
 }
 
+// 兼容鼠标滚轮缩放、Mac 触控板双指捏合缩放与双指横向翻页
 function onWheel(e: WheelEvent) {
-  if (currentItem.value?.mediaType !== 'image') return
-  e.preventDefault()
-  zoomBy(e.deltaY < 0 ? 0.25 : -0.25)
+  // 1. Mac 触控板双指捏合缩放（ctrlKey = true）
+  if (e.ctrlKey) {
+    if (currentItem.value?.mediaType === 'image') {
+      e.preventDefault()
+      isZoomTransition.value = false
+      const nextScale = Math.min(5, Math.max(1, scale.value - e.deltaY * 0.015))
+      scale.value = Number(nextScale.toFixed(3))
+      if (scale.value === 1) {
+        translateX.value = 0
+        translateY.value = 0
+      }
+    }
+    return
+  }
+
+  // 2. 未放大状态下，Mac 触控板双指横向滑动翻页
+  if (scale.value <= 1 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.25) {
+    e.preventDefault()
+    const now = performance.now()
+    if (now < wheelCooldownUntil) return
+
+    wheelAccumX += e.deltaX
+    if (wheelResetTimer) clearTimeout(wheelResetTimer)
+    wheelResetTimer = setTimeout(() => {
+      wheelAccumX = 0
+    }, 160)
+
+    if (wheelAccumX > 52) {
+      wheelAccumX = 0
+      wheelCooldownUntil = now + 300
+      next()
+    } else if (wheelAccumX < -52) {
+      wheelAccumX = 0
+      wheelCooldownUntil = now + 300
+      prev()
+    }
+    return
+  }
+
+  // 3. 常规鼠标纵向滚轮缩放图片
+  if (currentItem.value?.mediaType === 'image' && Math.abs(e.deltaY) > 4) {
+    e.preventDefault()
+    zoomBy(e.deltaY < 0 ? 0.25 : -0.25)
+  }
 }
 
-function onMouseDown(e: MouseEvent) {
-  if (scale.value <= 1 || currentItem.value?.mediaType !== 'image') return
-  e.preventDefault()
-  isDragging.value = true
-  dragStartX = e.clientX
-  dragStartY = e.clientY
+function onFilmstripWheel(e: WheelEvent) {
+  const el = filmstripRef.value
+  if (!el) return
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    el.scrollLeft += e.deltaY
+  } else {
+    el.scrollLeft += e.deltaX
+  }
+}
+
+function isInteractiveMediaControlTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return Boolean(target.closest('button, a, select, input, label, video'))
+}
+
+function recordVelocitySample(x: number, y: number) {
+  const now = performance.now()
+  velocitySamples.push({ x, y, t: now })
+  const cutoff = now - 100
+  while (velocitySamples.length > 2 && velocitySamples[0].t < cutoff) {
+    velocitySamples.shift()
+  }
+}
+
+function computeReleaseVelocity(): { vx: number; vy: number } {
+  if (velocitySamples.length < 2) return { vx: 0, vy: 0 }
+  const first = velocitySamples[0]
+  const last = velocitySamples[velocitySamples.length - 1]
+  const dt = last.t - first.t
+  if (dt <= 4) return { vx: 0, vy: 0 }
+  return {
+    vx: (last.x - first.x) / dt,
+    vy: (last.y - first.y) / dt,
+  }
+}
+
+function applyRubberBandOffset(dx: number): number {
+  const atFirst = currentIndex.value === 0 && dx > 0
+  const atLast = currentIndex.value === props.items.length - 1 && dx < 0
+  if (atFirst || atLast) {
+    return dx * 0.28
+  }
+  return dx
+}
+
+function beginSinglePointer(x: number, y: number) {
+  settlePendingTrackAnimation()
+  isPullAnimating.value = false
+  isZoomTransition.value = false
+  pointerActive = true
+  pointerStartX = x
+  pointerStartY = y
   startTransX = translateX.value
   startTransY = translateY.value
+  movedDistance = 0
+  velocitySamples = []
+  recordVelocitySample(x, y)
+
+  if (scale.value > 1) {
+    gestureAxis = 'pan'
+  } else {
+    gestureAxis = 'undetermined'
+  }
+}
+
+function moveSinglePointer(x: number, y: number, preventDefault?: () => void) {
+  if (!pointerActive) return
+  const dx = x - pointerStartX
+  const dy = y - pointerStartY
+  movedDistance = Math.hypot(dx, dy)
+  recordVelocitySample(x, y)
+
+  if (gestureAxis === 'pan') {
+    preventDefault?.()
+    translateX.value = startTransX + dx
+    translateY.value = startTransY + dy
+    return
+  }
+
+  if (gestureAxis === 'undetermined') {
+    if (movedDistance < 8) return
+    if (Math.abs(dx) >= Math.abs(dy) * 0.85) {
+      gestureAxis = 'x'
+    } else if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+      gestureAxis = 'y'
+    } else {
+      return
+    }
+  }
+
+  if (gestureAxis === 'x') {
+    preventDefault?.()
+    isTrackAnimating.value = false
+    trackOffsetX.value = applyRubberBandOffset(dx)
+  } else if (gestureAxis === 'y') {
+    preventDefault?.()
+    pullDownY.value = Math.max(0, dy * 0.85)
+  }
+}
+
+function endSinglePointer(endX: number, endY: number) {
+  if (!pointerActive) return
+  pointerActive = false
+  recordVelocitySample(endX, endY)
+
+  const dx = endX - pointerStartX
+  const { vx, vy } = computeReleaseVelocity()
+  const axis = gestureAxis
+  gestureAxis = 'none'
+
+  if (axis === 'x') {
+    const threshold = Math.min(160, Math.max(52, stageWidth.value * 0.17))
+    const goNext =
+      (dx < -threshold || (dx < -22 && vx < -0.32)) &&
+      currentIndex.value < props.items.length - 1
+    const goPrev =
+      (dx > threshold || (dx > 22 && vx > 0.32)) && currentIndex.value > 0
+
+    if (goNext) {
+      animateStep(1, true)
+    } else if (goPrev) {
+      animateStep(-1, true)
+    } else {
+      snapBackTrack()
+    }
+    return
+  }
+
+  if (axis === 'y') {
+    if (pullDownY.value > 115 || (pullDownY.value > 45 && vy > 0.55)) {
+      emit('close')
+    } else {
+      isPullAnimating.value = true
+      pullDownY.value = 0
+      setTimeout(() => {
+        isPullAnimating.value = false
+      }, 220)
+    }
+  }
+}
+
+// 桌面鼠标拖拽（放大态漫游 + 未放大态左右拖拽翻页）
+function onMouseDown(e: MouseEvent) {
+  if (e.button !== 0 || isInteractiveMediaControlTarget(e.target)) return
+  e.preventDefault()
+  beginSinglePointer(e.clientX, e.clientY)
 }
 
 function onMouseMove(e: MouseEvent) {
-  if (!isDragging.value) return
-  translateX.value = startTransX + (e.clientX - dragStartX)
-  translateY.value = startTransY + (e.clientY - dragStartY)
+  if (!pointerActive) return
+  moveSinglePointer(e.clientX, e.clientY, () => e.preventDefault())
 }
 
-function onMouseUp() {
-  isDragging.value = false
+function onMouseUp(e: MouseEvent) {
+  if (!pointerActive) return
+  endSinglePointer(e.clientX, e.clientY)
+}
+
+function onStageClick(e: MouseEvent) {
+  if (movedDistance > 6) return
+  if (isInteractiveMediaControlTarget(e.target)) return
+  showControls.value = !showControls.value
 }
 
 function getTouchDist(t1: Touch, t2: Touch): number {
@@ -257,24 +609,42 @@ function getTouchDist(t1: Touch, t2: Touch): number {
 
 function onTouchStart(e: TouchEvent) {
   if (e.touches.length === 2) {
+    pointerActive = false
+    gestureAxis = 'pinch'
+    isZoomTransition.value = false
+    if (trackOffsetX.value !== 0) {
+      snapBackTrack()
+    }
+    pullDownY.value = 0
     initialPinchDist = getTouchDist(e.touches[0], e.touches[1])
     initialPinchScale = scale.value
     return
   }
-  if (e.touches.length === 1) {
-    const t = e.touches[0]
-    touchStartX = t.clientX
-    touchStartY = t.clientY
-    startTransX = translateX.value
-    startTransY = translateY.value
 
+  if (e.touches.length === 1) {
+    if (
+      currentItem.value?.mediaType === 'video' &&
+      e.target instanceof HTMLElement &&
+      e.target.closest('video')
+    ) {
+      // 允许在视频原生进度条/控制按钮上直接触控操作，若横向大幅滑动仍可在画布边缘翻页
+      const rect = e.target.getBoundingClientRect()
+      if (e.touches[0].clientY > rect.bottom - 56) {
+        return
+      }
+    }
+
+    const t = e.touches[0]
     const now = Date.now()
-    if (now - lastTapAt < 260 && currentItem.value?.mediaType === 'image') {
+    if (now - lastTapAt < 250 && Math.hypot(t.clientX - pointerStartX, t.clientY - pointerStartY) < 28) {
       toggleDoubleZoom()
       lastTapAt = 0
-    } else {
-      lastTapAt = now
+      pointerActive = false
+      gestureAxis = 'none'
+      return
     }
+    lastTapAt = now
+    beginSinglePointer(t.clientX, t.clientY)
   }
 }
 
@@ -282,7 +652,7 @@ function onTouchMove(e: TouchEvent) {
   if (e.touches.length === 2 && initialPinchDist > 0 && currentItem.value?.mediaType === 'image') {
     e.preventDefault()
     const dist = getTouchDist(e.touches[0], e.touches[1])
-    const nextScale = Math.min(4, Math.max(1, (dist / initialPinchDist) * initialPinchScale))
+    const nextScale = Math.min(4.5, Math.max(1, (dist / initialPinchDist) * initialPinchScale))
     scale.value = nextScale
     if (nextScale === 1) {
       translateX.value = 0
@@ -290,11 +660,12 @@ function onTouchMove(e: TouchEvent) {
     }
     return
   }
-  if (e.touches.length === 1 && scale.value > 1) {
-    e.preventDefault()
+
+  if (e.touches.length === 1 && pointerActive) {
     const t = e.touches[0]
-    translateX.value = startTransX + (t.clientX - touchStartX)
-    translateY.value = startTransY + (t.clientY - touchStartY)
+    moveSinglePointer(t.clientX, t.clientY, () => {
+      if (e.cancelable) e.preventDefault()
+    })
   }
 }
 
@@ -302,17 +673,15 @@ function onTouchEnd(e: TouchEvent) {
   if (e.touches.length < 2) {
     initialPinchDist = 0
   }
-  if (scale.value > 1 || e.changedTouches.length !== 1) return
-
-  const t = e.changedTouches[0]
-  const dx = t.clientX - touchStartX
-  const dy = t.clientY - touchStartY
-
-  if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-    if (dx < 0) next()
-    else prev()
-  } else if (dy > 95 && Math.abs(dy) > Math.abs(dx) * 1.5) {
-    emit('close')
+  if (gestureAxis === 'pinch') {
+    if (e.touches.length === 0) {
+      gestureAxis = 'none'
+    }
+    return
+  }
+  if (pointerActive && e.changedTouches.length >= 1) {
+    const t = e.changedTouches[0]
+    endSinglePointer(t.clientX, t.clientY)
   }
 }
 
@@ -440,7 +809,20 @@ function onKeyDown(e: KeyboardEvent) {
 onMounted(() => {
   document.body.style.overflow = 'hidden'
   window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('mousemove', onMouseMove)
   window.addEventListener('mouseup', onMouseUp)
+
+  if (stageRef.value) {
+    stageWidth.value = stageRef.value.clientWidth || window.innerWidth
+    stageResizeObserver = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width
+      if (w && w > 0) {
+        stageWidth.value = w
+      }
+    })
+    stageResizeObserver.observe(stageRef.value)
+  }
+
   preloadNeighbors(currentIndex.value)
   scrollFilmstripToActive()
   const initItem = currentItem.value
@@ -450,9 +832,13 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (trackAnimTimer) clearTimeout(trackAnimTimer)
+  if (wheelResetTimer) clearTimeout(wheelResetTimer)
+  stageResizeObserver?.disconnect()
   flushCurrentVideoProgress()
   document.body.style.overflow = ''
   window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', onMouseUp)
   stopSlideshow()
   if (toastTimer) clearTimeout(toastTimer)
@@ -461,8 +847,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    class="fixed inset-0 z-50 flex select-none flex-col bg-black/95 backdrop-blur-sm"
-    @mousemove="onMouseMove"
+    class="fixed inset-0 z-50 flex select-none flex-col backdrop-blur-sm transition-colors duration-150"
+    :style="{ backgroundColor: `rgba(0, 0, 0, ${backdropOpacity})` }"
   >
     <!-- 顶部浮动反馈 Toast -->
     <div
@@ -519,7 +905,6 @@ onBeforeUnmount(() => {
 
       <!-- 右侧工具按钮组 -->
       <div v-if="currentItem" class="flex items-center gap-1.5 sm:gap-2">
-        <!-- 单张红心收藏按钮 -->
         <button
           type="button"
           class="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
@@ -535,7 +920,6 @@ onBeforeUnmount(() => {
           <span class="hidden sm:inline">{{ currentItem.isFavorite ? '已精选' : '精选' }}</span>
         </button>
 
-        <!-- 设为封面 / 设为头像快捷按钮 -->
         <button
           v-if="effectiveAlbumId"
           type="button"
@@ -558,7 +942,6 @@ onBeforeUnmount(() => {
           <span>设头像</span>
         </button>
 
-        <!-- 切换条漫模式按钮 -->
         <button
           v-if="allowSwitchWebtoon"
           type="button"
@@ -608,7 +991,7 @@ onBeforeUnmount(() => {
             type="button"
             class="rounded-xl bg-white/10 p-2 text-zinc-300 hover:bg-white/20 hover:text-white"
             title="复位缩放"
-            @click="resetTransform"
+            @click="resetTransform(true)"
           >
             <RotateCcw class="h-4 w-4" />
           </button>
@@ -669,19 +1052,22 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <!-- 中央画布舞台区 -->
+    <!-- 中央画布舞台区：GPU 硬件加速三槽位跟手虚拟画轨 -->
     <div
-      class="relative flex flex-1 items-center justify-center overflow-hidden"
+      ref="stageRef"
+      class="relative flex flex-1 touch-none items-center justify-center overflow-hidden"
       @wheel="onWheel"
-      @touchstart.passive="false"
+      @mousedown="onMouseDown"
+      @click="onStageClick"
       @touchstart="onTouchStart"
       @touchmove="onTouchMove"
       @touchend="onTouchEnd"
+      @touchcancel="onTouchEnd"
     >
       <button
         v-if="currentIndex > 0"
         type="button"
-        class="absolute left-3 z-10 hidden rounded-full bg-black/60 p-3 text-zinc-200 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-accent hover:text-white md:inline-flex"
+        class="absolute left-3 z-20 hidden rounded-full bg-black/60 p-3 text-zinc-200 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-accent hover:text-white md:inline-flex"
         @click.stop="prev"
       >
         <ChevronLeft class="h-6 w-6" />
@@ -690,71 +1076,122 @@ onBeforeUnmount(() => {
       <button
         v-if="currentIndex < items.length - 1"
         type="button"
-        class="absolute right-3 z-10 hidden rounded-full bg-black/60 p-3 text-zinc-200 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-accent hover:text-white md:inline-flex"
+        class="absolute right-3 z-20 hidden rounded-full bg-black/60 p-3 text-zinc-200 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-accent hover:text-white md:inline-flex"
         @click.stop="next"
       >
         <ChevronRight class="h-6 w-6" />
       </button>
 
-      <template v-if="currentItem && currentItem.mediaType === 'image'">
+      <!-- 三联轨道容器：承载横向跟手位移与下拉关闭手势 -->
+      <div
+        class="relative h-full w-full will-change-transform"
+        :style="{
+          transform: `translate3d(${trackOffsetX}px, ${pullDownY}px, 0) scale(${pullDownScale})`,
+          transition: isTrackAnimating
+            ? `transform ${SWIPE_ANIM_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
+            : isPullAnimating
+              ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+              : 'none',
+        }"
+      >
         <div
-          v-if="imgLoading"
-          class="pointer-events-none absolute inset-0 flex items-center justify-center"
-        >
-          <RefreshCw class="h-7 w-7 animate-spin text-zinc-400" />
-        </div>
-
-        <img
-          :key="`${currentItem.id}-${useOriginal}`"
-          :src="currentImageSrc"
-          :alt="currentItem.fileName"
-          draggable="false"
-          class="max-h-full max-w-full object-contain transition-opacity duration-150"
-          :class="[
-            imgLoading ? 'opacity-40' : 'opacity-100',
-            scale > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in',
-          ]"
+          v-for="slide in virtualSlides"
+          :key="`slide-${slide.index}-${slide.item.id}`"
+          class="absolute inset-0 flex items-center justify-center overflow-hidden"
           :style="{
-            transform: `translate3d(${translateX}px, ${translateY}px, 0) scale(${scale})`,
+            transform: `translate3d(${slide.offset * slideStride}px, 0, 0)`,
           }"
-          @load="imgLoading = false"
-          @mousedown="onMouseDown"
-          @dblclick="toggleDoubleZoom"
-          @click.self="showControls = !showControls"
-        />
-      </template>
+        >
+          <!-- 图片槽位（含前后预解码驻留面板） -->
+          <template v-if="slide.item.mediaType === 'image'">
+            <div
+              v-if="!isSlideLoaded(slide)"
+              class="pointer-events-none absolute inset-0 flex items-center justify-center"
+            >
+              <RefreshCw class="h-7 w-7 animate-spin text-zinc-400" />
+            </div>
 
-      <template v-else-if="currentItem && currentItem.mediaType === 'video'">
-        <div class="flex h-full w-full max-w-5xl flex-col items-center justify-center px-2 py-4">
-          <video
-            ref="videoEl"
-            :key="`${currentItem.id}-${forceTranscode}`"
-            :src="currentVideoSrc"
-            :poster="mediaThumbUrl(currentItem.id)"
-            controls
-            autoplay
-            playsinline
-            class="max-h-[76vh] w-full rounded-xl bg-black shadow-2xl"
-            @loadedmetadata="onVideoLoadedMetadata"
-            @timeupdate="onVideoTimeUpdate"
-            @pause="flushCurrentVideoProgress"
-            @error="handleVideoError"
-            @ended="handleVideoEnded"
-          />
-          <div class="mt-2.5 flex flex-wrap items-center justify-center gap-4 text-xs text-zinc-400">
-            <span>{{ currentItem.fileName }}</span>
-            <span>{{ formatBytes(currentItem.fileSizeBytes) }}</span>
-            <label class="inline-flex cursor-pointer items-center gap-1.5 text-zinc-300">
-              <input
-                v-model="autoPlayNextVideo"
-                type="checkbox"
-                class="rounded border-zinc-600 bg-zinc-800 text-accent focus:ring-0"
+            <img
+              :src="slideImageSrc(slide)"
+              :alt="slide.item.fileName"
+              decoding="async"
+              draggable="false"
+              class="max-h-full max-w-full object-contain will-change-transform"
+              :class="[
+                isSlideLoaded(slide) ? 'opacity-100' : 'opacity-45',
+                slide.offset === 0 && scale > 1
+                  ? 'cursor-grab active:cursor-grabbing'
+                  : 'cursor-grab active:cursor-grabbing',
+              ]"
+              :style="
+                slide.offset === 0
+                  ? {
+                      transform: `translate3d(${translateX}px, ${translateY}px, 0) scale(${scale})`,
+                      transition: isZoomTransition
+                        ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease'
+                        : 'opacity 120ms ease',
+                    }
+                  : {
+                      transition: 'opacity 120ms ease',
+                    }
+              "
+              @load="markSlideLoaded(slide)"
+              @dblclick.stop="slide.offset === 0 && toggleDoubleZoom()"
+            />
+          </template>
+
+          <!-- 视频槽位：仅当前激活面板挂载真实播放器，相邻槽位渲染海报预览图以支持丝滑滑入 -->
+          <template v-else-if="slide.item.mediaType === 'video'">
+            <div
+              v-if="slide.offset === 0"
+              class="flex h-full w-full max-w-5xl flex-col items-center justify-center px-2 py-4"
+            >
+              <video
+                ref="videoEl"
+                :key="`${slide.item.id}-${forceTranscode}`"
+                :src="currentVideoSrc"
+                :poster="mediaThumbUrl(slide.item.id)"
+                controls
+                autoplay
+                playsinline
+                class="max-h-[76vh] w-full rounded-xl bg-black shadow-2xl"
+                @loadedmetadata="onVideoLoadedMetadata"
+                @timeupdate="onVideoTimeUpdate"
+                @pause="flushCurrentVideoProgress"
+                @error="handleVideoError"
+                @ended="handleVideoEnded"
               />
-              自动连播同套下一个视频
-            </label>
-          </div>
+              <div class="mt-2.5 flex flex-wrap items-center justify-center gap-4 text-xs text-zinc-400">
+                <span>{{ slide.item.fileName }}</span>
+                <span>{{ formatBytes(slide.item.fileSizeBytes) }}</span>
+                <label class="inline-flex cursor-pointer items-center gap-1.5 text-zinc-300">
+                  <input
+                    v-model="autoPlayNextVideo"
+                    type="checkbox"
+                    class="rounded border-zinc-600 bg-zinc-800 text-accent focus:ring-0"
+                  />
+                  自动连播同套下一个视频
+                </label>
+              </div>
+            </div>
+
+            <div
+              v-else
+              class="relative flex h-full w-full items-center justify-center"
+            >
+              <img
+                :src="mediaThumbUrl(slide.item.id)"
+                :alt="slide.item.fileName"
+                draggable="false"
+                class="max-h-[76vh] max-w-full rounded-xl object-contain opacity-90"
+              />
+              <div class="pointer-events-none absolute flex h-14 w-14 items-center justify-center rounded-full bg-accent/90 text-white shadow-xl">
+                <Play class="ml-0.5 h-6 w-6" />
+              </div>
+            </div>
+          </template>
         </div>
-      </template>
+      </div>
     </div>
 
     <!-- 移动端设封面/头像快捷底条（仅小屏显示） -->
@@ -786,8 +1223,15 @@ onBeforeUnmount(() => {
     <footer
       v-show="showControls && showFilmstrip && items.length > 1"
       class="z-20 border-t border-white/10 bg-black/80 px-3 py-2 backdrop-blur-md"
+      @touchstart.stop
+      @touchmove.stop
+      @touchend.stop
     >
-      <div ref="filmstripRef" class="flex items-center gap-2 overflow-x-auto py-1">
+      <div
+        ref="filmstripRef"
+        class="smooth-x-scroll flex items-center gap-2 overflow-x-auto py-1"
+        @wheel.prevent="onFilmstripWheel"
+      >
         <button
           v-for="(item, idx) in items"
           :key="item.id"
