@@ -175,10 +175,66 @@ export interface ScanStatus {
   junkFound: number
 }
 
+export interface ArchivePassword {
+  id: number
+  password: string
+  note: string
+  enabled: boolean
+  hitCount: number
+  lastHitAt?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ActiveArchiveJob {
+  archiveId: number
+  coserName?: string
+  batchLabel: string
+  fileName: string
+  relPath: string
+  totalSizeBytes: number
+  currentLayer: number
+  layerDetail: string
+  startedAt: string
+}
+
+export interface ArchiveQueueStatus {
+  running: boolean
+  currentJob?: ActiveArchiveJob
+  queuedCount: number
+  queuedArchiveIds: number[]
+  completedCount: number
+  needPasswordCount: number
+  failedCount: number
+}
+
+export interface ArchiveExtractionLog {
+  id: number
+  archiveId?: number
+  coserId?: number
+  coserName?: string
+  batchLabel: string
+  relPath: string
+  fileName: string
+  status: 'COMPLETED' | 'NEED_PASSWORD' | 'FAILED' | string
+  layersExtracted: number
+  mediaExtracted: number
+  junkRemoved: number
+  junkFreedBytes: number
+  sourceDeleted: boolean
+  sourceFreedBytes: number
+  extractedPaths: string[]
+  extractedAlbumIds: number[]
+  errorMessage?: string
+  durationMs: number
+  createdAt: string
+}
+
 export interface LibraryStatusResponse {
   scan: ScanStatus
   thumbReadyCount: number
   thumbPendingCount: number
+  archiveQueue?: ArchiveQueueStatus
 }
 
 export interface GlobalSearchResponse {
@@ -437,6 +493,79 @@ export function fetchArchives(
 ): Promise<{ items: ArchivePackage[]; total: number }> {
   const qs = coserId ? `?coserId=${coserId}` : ''
   return requestJSON<{ items: ArchivePackage[]; total: number }>(`/api/v1/library/archives${qs}`)
+}
+
+export function enqueueArchiveExtraction(body: {
+  ids?: number[]
+  coserId?: number
+  all?: boolean
+  password?: string
+  savePassword?: boolean
+  deleteSource?: boolean
+}): Promise<{ enqueuedCount: number; queue: ArchiveQueueStatus }> {
+  return requestJSON<{ enqueuedCount: number; queue: ArchiveQueueStatus }>(
+    '/api/v1/library/archives/extract',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  )
+}
+
+export function cancelArchiveExtraction(): Promise<{
+  canceledCount: number
+  queue: ArchiveQueueStatus
+}> {
+  return requestJSON<{ canceledCount: number; queue: ArchiveQueueStatus }>(
+    '/api/v1/library/archives/cancel',
+    {
+      method: 'POST',
+    },
+  )
+}
+
+export function fetchArchiveExtractJobs(
+  limit = 30,
+): Promise<{ queue: ArchiveQueueStatus; logs: ArchiveExtractionLog[] }> {
+  return requestJSON<{ queue: ArchiveQueueStatus; logs: ArchiveExtractionLog[] }>(
+    `/api/v1/library/archives/jobs?limit=${limit}`,
+  )
+}
+
+export function fetchArchivePasswords(): Promise<{
+  items: ArchivePassword[]
+  total: number
+}> {
+  return requestJSON<{ items: ArchivePassword[]; total: number }>('/api/v1/library/passwords')
+}
+
+export function upsertArchivePassword(body: {
+  password: string
+  note?: string
+}): Promise<ArchivePassword> {
+  return requestJSON<ArchivePassword>('/api/v1/library/passwords', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function patchArchivePassword(
+  id: number,
+  body: { note?: string; enabled?: boolean },
+): Promise<ArchivePassword> {
+  return requestJSON<ArchivePassword>(`/api/v1/library/passwords/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function deleteArchivePassword(id: number): Promise<{ deletedId: number }> {
+  return requestJSON<{ deletedId: number }>(`/api/v1/library/passwords/${id}`, {
+    method: 'DELETE',
+  })
 }
 
 export function fetchJunkFiles(): Promise<{ items: JunkFile[]; total: number }> {
