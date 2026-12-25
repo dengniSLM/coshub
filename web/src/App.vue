@@ -1,12 +1,24 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { RouterLink, RouterView, useRoute } from 'vue-router'
-import { Compass, Users, Images, Heart, HardDrive, Activity } from '@lucide/vue'
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, Compass, Users, Images, Heart, HardDrive, Activity } from '@lucide/vue'
 import { fetchHealth, type HealthStatus } from '@/api/client'
+import { smartBack, useUiSyncStore } from '@/stores/uiSync'
 
 const route = useRoute()
+const router = useRouter()
+const uiSyncStore = useUiSyncStore()
+
 const health = ref<HealthStatus | null>(null)
 const healthError = ref(false)
+
+const KEEP_ALIVE_VIEWS = [
+  'ExploreView',
+  'CosersView',
+  'CoserDetailView',
+  'AlbumsView',
+  'FavoritesView',
+]
 
 const navItems = [
   { name: '探索', to: '/', matchPrefix: '/', exact: true, icon: Compass },
@@ -16,9 +28,29 @@ const navItems = [
   { name: '维护中心', to: '/library', matchPrefix: '/library', exact: false, icon: HardDrive },
 ]
 
+// 二级详情页（图集详情与 Coser 个人主页）：移动端隐藏底部全局 Tab 栏，顶栏切换为常驻返回栏
+const isDetailRoute = computed(
+  () => route.name === 'album-detail' || route.name === 'coser-detail',
+)
+
 function isNavActive(item: (typeof navItems)[number]): boolean {
   if (item.exact) return route.path === item.to
   return route.path === item.matchPrefix || route.path.startsWith(`${item.matchPrefix}/`)
+}
+
+function handleMobileHeaderBack() {
+  const defaultFallback = route.name === 'coser-detail' ? '/cosers' : '/albums'
+  smartBack(router, uiSyncStore.detailFallbackPath || defaultFallback)
+}
+
+function scrollPageTop() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+function handleBottomTabClick(item: (typeof navItems)[number]) {
+  if (route.path === item.to) {
+    scrollPageTop()
+  }
 }
 
 onMounted(async () => {
@@ -32,9 +64,9 @@ onMounted(async () => {
 
 <template>
   <div class="flex min-h-screen flex-col bg-canvas text-zinc-100 md:flex-row">
-    <!-- 桌面端左侧导航栏 -->
+    <!-- 桌面端左侧常驻导航栏 -->
     <aside
-      class="hidden md:flex md:w-60 md:shrink-0 md:flex-col md:border-r md:border-canvas-border md:bg-canvas-elevated"
+      class="hidden md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:border-r md:border-canvas-border md:bg-canvas-elevated"
     >
       <div class="flex h-16 items-center gap-3 border-b border-canvas-border px-6">
         <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-accent font-bold text-white">
@@ -76,35 +108,86 @@ onMounted(async () => {
       </div>
     </aside>
 
-    <!-- 移动端顶部栏 -->
+    <!-- 移动端顶部常驻栏（适配刘海/灵动岛安全区；二级详情页自动变为随时可点的返回导航栏） -->
     <header
-      class="sticky top-0 z-30 flex h-13 items-center justify-between border-b border-canvas-border bg-canvas/85 px-4 py-3 backdrop-blur-md md:hidden"
+      class="pt-safe-header sticky top-0 z-30 border-b border-canvas-border bg-canvas/90 px-3 pb-2.5 backdrop-blur-md md:hidden"
     >
-      <div class="flex items-center gap-2.5">
-        <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-sm font-bold text-white">
-          C
-        </div>
-        <span class="text-sm font-semibold text-white">CosHub</span>
+      <!-- 二级详情页形态：左侧大热区返回 + 中部动态作品/Coser标题（点标题回顶） + 右侧回探索首页 -->
+      <div v-if="isDetailRoute" class="flex min-h-[2.25rem] items-center justify-between gap-2">
+        <button
+          type="button"
+          class="inline-flex shrink-0 items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card px-3 py-1.5 text-xs font-semibold text-zinc-100 transition active:scale-95 active:bg-zinc-800"
+          @click="handleMobileHeaderBack"
+        >
+          <ArrowLeft class="h-4 w-4 text-accent" />
+          <span>返回</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 flex-col items-center justify-center px-1 text-center"
+          title="点击回到顶部"
+          @click="scrollPageTop"
+        >
+          <span class="w-full truncate text-xs font-semibold text-white">
+            {{
+              uiSyncStore.detailTitle ||
+              (route.name === 'album-detail' ? '套图详情' : 'Coser 主页')
+            }}
+          </span>
+          <span
+            v-if="uiSyncStore.detailSubtitle"
+            class="w-full truncate text-[10px] text-zinc-400"
+          >
+            {{ uiSyncStore.detailSubtitle }}
+          </span>
+        </button>
+
+        <RouterLink
+          to="/"
+          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-canvas-border bg-canvas-card text-zinc-300 transition hover:text-white active:scale-95"
+          title="回到探索首页"
+        >
+          <Compass class="h-4 w-4" />
+        </RouterLink>
       </div>
-      <span
-        class="inline-flex items-center gap-1.5 rounded-full border border-canvas-border bg-canvas-card px-2.5 py-0.5 text-[11px] text-zinc-400"
-      >
+
+      <!-- 一级主视图形态：品牌标识 + 后端在线状态 -->
+      <div v-else class="flex min-h-[2.25rem] items-center justify-between px-1">
+        <div class="flex items-center gap-2.5">
+          <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-sm font-bold text-white">
+            C
+          </div>
+          <span class="text-sm font-semibold text-white">CosHub</span>
+        </div>
         <span
-          class="h-1.5 w-1.5 rounded-full"
-          :class="health ? 'bg-emerald-400' : healthError ? 'bg-rose-400' : 'bg-zinc-500'"
-        />
-        {{ health ? `v${health.version}` : '连接中' }}
-      </span>
+          class="inline-flex items-center gap-1.5 rounded-full border border-canvas-border bg-canvas-card px-2.5 py-0.5 text-[11px] text-zinc-400"
+        >
+          <span
+            class="h-1.5 w-1.5 rounded-full"
+            :class="health ? 'bg-emerald-400' : healthError ? 'bg-rose-400' : 'bg-zinc-500'"
+          />
+          {{ health ? `v${health.version}` : '连接中' }}
+        </span>
+      </div>
     </header>
 
-    <!-- 主视图区域 -->
-    <main class="flex-1 pb-20 md:pb-0">
-      <RouterView />
+    <!-- 主视图区域：对列表类视图启用 KeepAlive 缓存，实现返回瞬间原位停留 -->
+    <main
+      class="min-w-0 flex-1 md:pb-0"
+      :class="isDetailRoute ? 'main-pb-detail' : 'main-pb-with-tab'"
+    >
+      <RouterView v-slot="{ Component, route: viewRoute }">
+        <KeepAlive :include="KEEP_ALIVE_VIEWS" :max="10">
+          <component :is="Component" :key="viewRoute.path" />
+        </KeepAlive>
+      </RouterView>
     </main>
 
-    <!-- 移动端底部毛玻璃 Tab 栏 -->
+    <!-- 移动端底部毛玻璃一级 Tab 栏（进入图集/Coser详情页时自动隐藏，避免与 iPhone 底部导航条叠加冲突） -->
     <nav
-      class="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-canvas-border bg-canvas-elevated/90 backdrop-blur-lg md:hidden"
+      v-if="!isDetailRoute"
+      class="pb-safe-nav fixed inset-x-0 bottom-0 z-30 border-t border-canvas-border bg-canvas-elevated/92 backdrop-blur-lg md:hidden"
     >
       <div class="grid grid-cols-5">
         <RouterLink
@@ -113,6 +196,7 @@ onMounted(async () => {
           :to="item.to"
           class="flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium transition-colors"
           :class="isNavActive(item) ? 'text-accent' : 'text-zinc-400'"
+          @click="handleBottomTabClick(item)"
         >
           <component :is="item.icon" class="h-5 w-5" />
           <span>{{ item.name }}</span>

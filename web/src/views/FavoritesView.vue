@@ -14,7 +14,15 @@ import {
 import AlbumCard from '@/components/AlbumCard.vue'
 import CoserCard from '@/components/CoserCard.vue'
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
+import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
 import { formatDuration, mediaThumbUrl } from '@/utils/format'
+import { useUiSyncStore } from '@/stores/uiSync'
+
+defineOptions({
+  name: 'FavoritesView',
+})
+
+const uiSyncStore = useUiSyncStore()
 
 const activeTab = ref<'highlights' | 'albums' | 'cosers'>('highlights')
 
@@ -70,6 +78,7 @@ async function loadFavAlbums(reset = true) {
     })
     favAlbums.value = reset ? res.items : [...favAlbums.value, ...res.items]
     totalFavAlbums.value = res.total
+    uiSyncStore.clearFreshAlbumPatches(res.items)
   } finally {
     loadingAlbums.value = false
   }
@@ -84,6 +93,7 @@ async function loadFavCosers() {
     ])
     favCosers.value = favRes.items
     allCosers.value = allRes.items
+    uiSyncStore.clearFreshCoserPatches(favRes.items)
   } finally {
     loadingCosers.value = false
   }
@@ -372,5 +382,7 @@ onMounted(() => {
       :allow-switch-webtoon="false"
       @close="lightboxOpen = false"
     />
+
+    <MobileFloatingNav :show-back="false" :has-bottom-tab="true" :threshold="480" />
   </div>
 </template>

@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -28,10 +36,17 @@ import {
 } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
 import ArchiveTreeExplorer from '@/components/ArchiveTreeExplorer.vue'
+import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
 import { formatBytes, mediaThumbUrl } from '@/utils/format'
+import { smartBack, useUiSyncStore } from '@/stores/uiSync'
+
+defineOptions({
+  name: 'CoserDetailView',
+})
 
 const route = useRoute()
 const router = useRouter()
+const uiSyncStore = useUiSyncStore()
 
 const coserId = computed(() => Number(route.params.id))
 const coser = ref<CoserDetail | null>(null)
@@ -69,18 +84,37 @@ const savingEdit = ref(false)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let queuePollTimer: ReturnType<typeof setInterval> | null = null
 
+function syncMobileHeader() {
+  if (!coser.value) {
+    uiSyncStore.setDetailHeader({
+      title: 'Coser 主页',
+      subtitle: '',
+      fallbackPath: '/cosers',
+    })
+    return
+  }
+  uiSyncStore.setDetailHeader({
+    title: coser.value.name,
+    subtitle: `${coser.value.albumCount} 套作品 · ${coser.value.imageCount.toLocaleString()}P`,
+    fallbackPath: '/cosers',
+  })
+}
+
 async function loadHeader() {
   if (!coserId.value) return
   coser.value = await fetchCoserDetail(coserId.value)
+  uiSyncStore.clearFreshCoserPatches([coser.value])
   if (coser.value.albumCount === 0 && coser.value.archiveCount > 0) {
     activeTab.value = 'archives'
   }
+  syncMobileHeader()
 }
 
 async function handleToggleFav() {
   if (!coser.value) return
   const res = await toggleCoserFavorite(coser.value.id)
   coser.value.isFavorite = res.isFavorite
+  uiSyncStore.patchCoserCache(coser.value.id, { isFavorite: res.isFavorite })
 }
 
 function openEditModal() {
@@ -104,6 +138,13 @@ async function submitEdit() {
       aliases,
       description: editDesc.value.trim(),
     })
+    uiSyncStore.patchCoserCache(coser.value.id, {
+      name: coser.value.name,
+      aliases: coser.value.aliases,
+      description: coser.value.description,
+      isManualOverride: coser.value.isManualOverride,
+    })
+    syncMobileHeader()
     showEditModal.value = false
   } finally {
     savingEdit.value = false
@@ -126,6 +167,7 @@ async function loadAlbums(reset = true) {
     })
     albums.value = reset ? res.items : [...albums.value, ...res.items]
     totalAlbums.value = res.total
+    uiSyncStore.clearFreshAlbumPatches(res.items)
   } finally {
     loadingAlbums.value = false
   }
@@ -242,9 +284,8 @@ watch(coserId, async () => {
   await Promise.all([loadAlbums(true), loadArchives()])
 })
 
-onMounted(async () => {
-  await loadHeader()
-  await Promise.all([loadAlbums(true), loadArchives()])
+function startQueuePolling() {
+  stopQueuePolling()
   queuePollTimer = setInterval(async () => {
     if (!archiveQueue.value?.running) return
     const prevDone = archiveQueue.value.completedCount
@@ -254,23 +295,49 @@ onMounted(async () => {
       await Promise.all([loadHeader(), loadArchives(), loadAlbums(true)])
     }
   }, 1500)
+}
+
+function stopQueuePolling() {
+  if (queuePollTimer) {
+    clearInterval(queuePollTimer)
+    queuePollTimer = null
+  }
+}
+
+onMounted(async () => {
+  syncMobileHeader()
+  await loadHeader()
+  await Promise.all([loadAlbums(true), loadArchives()])
+  startQueuePolling()
+})
+
+onActivated(() => {
+  if (coser.value && uiSyncStore.coserPatches[coser.value.id]) {
+    Object.assign(coser.value, uiSyncStore.coserPatches[coser.value.id])
+  }
+  syncMobileHeader()
+  startQueuePolling()
+})
+
+onDeactivated(() => {
+  stopQueuePolling()
 })
 
 onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer)
-  if (queuePollTimer) clearInterval(queuePollTimer)
+  stopQueuePolling()
 })
 </script>
 
 <template>
-  <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+  <div class="mx-auto max-w-7xl px-4 py-4 sm:px-6 sm:py-6 lg:px-8">
     <button
       type="button"
-      class="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-white"
-      @click="router.push('/cosers')"
+      class="hidden items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-white md:inline-flex"
+      @click="smartBack(router, '/cosers')"
     >
       <ArrowLeft class="h-4 w-4" />
-      返回 Coser 馆
+      返回上一页
     </button>
 
     <!-- Coser 个人横幅卡片 -->
@@ -693,5 +760,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <!-- 移动端右下角单手拇指悬浮快捷胶囊（返回上一页 / 回到顶部） -->
+    <MobileFloatingNav
+      :show-back="true"
+      :has-bottom-tab="false"
+      :threshold="200"
+      fallback-path="/cosers"
+    />
   </div>
 </template>

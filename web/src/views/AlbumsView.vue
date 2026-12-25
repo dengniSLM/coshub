@@ -1,12 +1,19 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Search, X, Film, Heart } from '@lucide/vue'
 import { fetchAlbums, type Album } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
+import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
+import { useUiSyncStore } from '@/stores/uiSync'
+
+defineOptions({
+  name: 'AlbumsView',
+})
 
 const route = useRoute()
 const router = useRouter()
+const uiSyncStore = useUiSyncStore()
 
 const query = ref(typeof route.query.q === 'string' ? route.query.q : '')
 const videoFilter = ref<'all' | 'video' | 'image'>(
@@ -24,6 +31,7 @@ const loading = ref(false)
 const PAGE_SIZE = 48
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let suppressFilterWatch = false
 
 async function loadList(reset = true) {
   loading.value = true
@@ -44,6 +52,7 @@ async function loadList(reset = true) {
     })
     albums.value = reset ? res.items : [...albums.value, ...res.items]
     total.value = res.total
+    uiSyncStore.clearFreshAlbumPatches(res.items)
   } finally {
     loading.value = false
   }
@@ -61,11 +70,13 @@ function syncUrlQuery() {
 }
 
 watch([videoFilter, readStatusFilter, favoriteOnly, sortBy], () => {
+  if (suppressFilterWatch) return
   syncUrlQuery()
   loadList(true)
 })
 
 watch(query, () => {
+  if (suppressFilterWatch) return
   if (debounceTimer) clearTimeout(debounceTimer)
   debounceTimer = setTimeout(() => {
     syncUrlQuery()
@@ -73,8 +84,45 @@ watch(query, () => {
   }, 220)
 })
 
+// 当从其他页面携带新的 URL query（如点击标签 #蕾姆 或首页「全部阅读中」）激活缓存的 AlbumsView 时自动同步过滤条件；
+// 若是从套图详情页后退返回（query 未变化），则保持现有分页与滚动位置零重载！
+function syncFromExternalRouteQueryIfChanged() {
+  const nextQ = typeof route.query.q === 'string' ? route.query.q : ''
+  const nextVideo: 'all' | 'video' | 'image' =
+    route.query.hasVideo === 'true'
+      ? 'video'
+      : route.query.hasVideo === 'false'
+        ? 'image'
+        : 'all'
+  const nextRead = typeof route.query.readStatus === 'string' ? route.query.readStatus : 'all'
+  const nextFav = route.query.favoriteOnly === 'true'
+  const nextSort = typeof route.query.sort === 'string' ? route.query.sort : 'recent'
+
+  const hasDiff =
+    nextQ !== query.value ||
+    nextVideo !== videoFilter.value ||
+    nextRead !== readStatusFilter.value ||
+    nextFav !== favoriteOnly.value ||
+    nextSort !== sortBy.value
+
+  if (!hasDiff) return
+
+  suppressFilterWatch = true
+  query.value = nextQ
+  videoFilter.value = nextVideo
+  readStatusFilter.value = nextRead
+  favoriteOnly.value = nextFav
+  sortBy.value = nextSort
+  suppressFilterWatch = false
+  loadList(true)
+}
+
 onMounted(() => {
   loadList(true)
+})
+
+onActivated(() => {
+  syncFromExternalRouteQueryIfChanged()
 })
 
 onBeforeUnmount(() => {
@@ -202,5 +250,7 @@ onBeforeUnmount(() => {
         {{ loading ? '正在加载...' : `加载更多 (${albums.length} / ${total})` }}
       </button>
     </div>
+
+    <MobileFloatingNav :show-back="false" :has-bottom-tab="true" :threshold="480" />
   </div>
 </template>

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
-  X,
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   ZoomIn,
@@ -34,6 +34,7 @@ import {
   mediaStreamUrl,
   mediaThumbUrl,
 } from '@/utils/format'
+import { useUiSyncStore } from '@/stores/uiSync'
 
 const props = withDefaults(
   defineProps<{
@@ -125,6 +126,8 @@ let wheelCooldownUntil = 0
 
 let slideshowTimer: ReturnType<typeof setInterval> | null = null
 const filmstripRef = ref<HTMLElement | null>(null)
+const uiSyncStore = useUiSyncStore()
+let lockedBodyScrollY = 0
 
 const currentItem = computed(() => props.items[currentIndex.value] ?? null)
 const slideStride = computed(() => Math.max(320, stageWidth.value) + SLIDE_GAP)
@@ -352,6 +355,7 @@ async function handleSetAlbumCover() {
   const aid = effectiveAlbumId.value
   if (!item || !aid) return
   await patchAlbum(aid, { coverMediaId: item.id })
+  uiSyncStore.patchAlbumCache(aid, { coverMediaId: item.id })
   emit('coverUpdated', item.id)
   showToast('已设为当前套图封面')
 }
@@ -361,6 +365,7 @@ async function handleSetCoserAvatar() {
   const cid = effectiveCoserId.value
   if (!item || !cid) return
   await patchCoser(cid, { avatarMediaId: item.id })
+  uiSyncStore.patchCoserCache(cid, { avatarMediaId: item.id })
   emit('avatarUpdated', item.id)
   showToast('已设为 Coser 头像')
 }
@@ -807,6 +812,7 @@ function onKeyDown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  lockedBodyScrollY = window.scrollY
   document.body.style.overflow = 'hidden'
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('mousemove', onMouseMove)
@@ -837,6 +843,9 @@ onBeforeUnmount(() => {
   stageResizeObserver?.disconnect()
   flushCurrentVideoProgress()
   document.body.style.overflow = ''
+  if (Math.abs(window.scrollY - lockedBodyScrollY) > 2) {
+    window.scrollTo(0, lockedBodyScrollY)
+  }
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', onMouseUp)
@@ -847,33 +856,34 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    class="fixed inset-0 z-50 flex select-none flex-col backdrop-blur-sm transition-colors duration-150"
+    class="h-dvh-full fixed inset-x-0 top-0 z-50 flex select-none flex-col backdrop-blur-sm transition-colors duration-150"
     :style="{ backgroundColor: `rgba(0, 0, 0, ${backdropOpacity})` }"
   >
     <!-- 顶部浮动反馈 Toast -->
     <div
       v-if="toastMessage"
-      class="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-zinc-900/95 px-4 py-1.5 text-xs font-medium text-white shadow-xl backdrop-blur-md"
+      class="pointer-events-none fixed left-1/2 top-20 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-zinc-900/95 px-4 py-1.5 text-xs font-medium text-white shadow-xl backdrop-blur-md"
     >
       {{ toastMessage }}
     </div>
 
-    <!-- 顶部悬浮控制栏 -->
+    <!-- 顶部悬浮控制栏（适配 iPhone 顶部安全区，单行紧凑防换行） -->
     <header
       v-show="showControls"
-      class="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-black/75 px-3 py-2.5 backdrop-blur-md sm:px-5"
+      class="pt-safe-header z-20 flex items-center justify-between gap-2 border-b border-white/10 bg-black/80 px-3 pb-2.5 backdrop-blur-md sm:px-5"
     >
-      <div class="flex min-w-0 items-center gap-3">
+      <div class="flex min-w-0 flex-1 items-center gap-2.5">
         <button
           type="button"
-          class="rounded-xl bg-white/10 p-2 text-zinc-200 transition hover:bg-white/20 hover:text-white"
-          title="关闭 (Esc)"
+          class="inline-flex shrink-0 items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-white/20 hover:text-white active:scale-95"
+          title="返回 (Esc / 单指下滑)"
           @click="emit('close')"
         >
-          <X class="h-4 w-4" />
+          <ArrowLeft class="h-4 w-4" />
+          <span class="hidden sm:inline">返回</span>
         </button>
 
-        <div class="min-w-0">
+        <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">
             <span class="truncate text-xs font-medium text-zinc-200 sm:text-sm">
               {{ currentItem?.albumTitle || albumTitle }}
@@ -888,15 +898,15 @@ onBeforeUnmount(() => {
               <ExternalLink class="h-3 w-3" />
             </RouterLink>
           </div>
-          <div v-if="currentItem" class="flex items-center gap-2 text-[11px] text-zinc-400">
-            <span class="font-mono text-white">
+          <div v-if="currentItem" class="flex items-center gap-1.5 text-[11px] text-zinc-400">
+            <span class="shrink-0 font-mono text-white">
               {{ currentIndex + 1 }} / {{ items.length }}
             </span>
-            <span v-if="currentItem.coserName" class="text-zinc-300">
+            <span v-if="currentItem.coserName" class=" hidden truncate text-zinc-300 sm:inline">
               · {{ currentItem.coserName }}
             </span>
-            <span class="truncate">{{ currentItem.fileName }}</span>
-            <span v-if="currentItem.width && currentItem.height" class="hidden sm:inline">
+            <span class="truncate">· {{ currentItem.fileName }}</span>
+            <span v-if="currentItem.width && currentItem.height" class="hidden md:inline">
               · {{ currentItem.width }}×{{ currentItem.height }}
             </span>
           </div>
@@ -904,7 +914,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 右侧工具按钮组 -->
-      <div v-if="currentItem" class="flex items-center gap-1.5 sm:gap-2">
+      <div v-if="currentItem" class="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           class="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
@@ -1194,42 +1204,59 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 移动端设封面/头像快捷底条（仅小屏显示） -->
-    <div
-      v-if="showControls && currentItem && (effectiveAlbumId || effectiveCoserId)"
-      class="z-20 flex items-center justify-center gap-3 border-t border-white/10 bg-black/80 px-3 py-1.5 text-[11px] text-zinc-300 md:hidden"
-    >
-      <button
-        v-if="effectiveAlbumId"
-        type="button"
-        class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1"
-        @click="handleSetAlbumCover"
-      >
-        <ImagePlus class="h-3 w-3" />
-        设为套图封面
-      </button>
-      <button
-        v-if="effectiveCoserId"
-        type="button"
-        class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1"
-        @click="handleSetCoserAvatar"
-      >
-        <UserCheck class="h-3 w-3" />
-        设为 Coser 头像
-      </button>
-    </div>
-
-    <!-- 底部缩略图胶片条 -->
+    <!-- 底部控制与缩略图胶片容器：统一包裹 pb-safe-reader 避开 iPhone 底部导航条与手势热区 -->
     <footer
-      v-show="showControls && showFilmstrip && items.length > 1"
-      class="z-20 border-t border-white/10 bg-black/80 px-3 py-2 backdrop-blur-md"
+      v-show="
+        showControls &&
+        ((showFilmstrip && items.length > 1) ||
+          (currentItem && (effectiveAlbumId || effectiveCoserId)))
+      "
+      class="pb-safe-reader z-20 border-t border-white/10 bg-black/85 backdrop-blur-md"
       @touchstart.stop
       @touchmove.stop
       @touchend.stop
     >
+      <!-- 移动端设封面/头像与退出快捷条（仅小屏显示） -->
       <div
+        v-if="currentItem"
+        class="flex items-center justify-between gap-2 border-b border-white/5 px-3 py-1.5 text-[11px] text-zinc-300 md:hidden"
+      >
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 font-medium text-zinc-100 active:bg-white/20"
+          @click="emit('close')"
+        >
+          <ArrowLeft class="h-3 w-3" />
+          退出大图
+        </button>
+
+        <div class="flex items-center gap-2">
+          <button
+            v-if="effectiveAlbumId"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 active:bg-white/20"
+            @click="handleSetAlbumCover"
+          >
+            <ImagePlus class="h-3 w-3" />
+            设套图封面
+          </button>
+          <button
+            v-if="effectiveCoserId"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 active:bg-white/20"
+            @click="handleSetCoserAvatar"
+          >
+            <UserCheck class="h-3 w-3" />
+            设头像
+          </button>
+        </div>
+      </div>
+
+      <!-- 缩略图胶片条 -->
+      <div
+        v-if="showFilmstrip && items.length > 1"
         ref="filmstripRef"
-        class="smooth-x-scroll flex items-center gap-2 overflow-x-auto py-1"
+        class="smooth-x-scroll flex items-center gap-2 overflow-x-auto px-3 pt-2"
         @wheel.prevent="onFilmstripWheel"
       >
         <button
