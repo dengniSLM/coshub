@@ -10,8 +10,22 @@ import {
   Play,
   FolderOpen,
   LayoutGrid,
+  Heart,
+  Pencil,
+  CheckCircle2,
+  RotateCcw,
+  BookmarkCheck,
+  X,
 } from '@lucide/vue'
-import { fetchAlbumDetail, type AlbumDetail, type MediaItem } from '@/api/client'
+import {
+  fetchAlbumDetail,
+  patchAlbum,
+  toggleAlbumFavorite,
+  toggleMediaFavorite,
+  updateAlbumProgress,
+  type AlbumDetail,
+  type MediaItem,
+} from '@/api/client'
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
 import WebtoonReader from '@/components/reader/WebtoonReader.vue'
 import { formatBytes, formatDuration, mediaThumbUrl } from '@/utils/format'
@@ -24,20 +38,25 @@ const album = ref<AlbumDetail | null>(null)
 const loading = ref(true)
 const errorMsg = ref('')
 
-// 子分组与媒体类型筛选
 const selectedSectionId = ref<number | 'all' | 'root'>('all')
 const mediaTypeFilter = ref<'all' | 'image' | 'video'>('all')
 const denseGrid = ref(false)
 
-// 双模阅读器打开状态
 const readerMode = ref<'closed' | 'lightbox' | 'webtoon'>('closed')
 const readerStartIndex = ref(0)
 
-// 渐进式挂载控制（保证单套 1100+ 张图首屏秒开）
+// 编辑套图元数据弹窗状态
+const showEditModal = ref(false)
+const editTheme = ref('')
+const editIssue = ref('')
+const editTagsText = ref('')
+const savingEdit = ref(false)
+
 const BATCH_STEP = 120
 const visibleLimit = ref(BATCH_STEP)
 const loadMoreTrigger = ref<HTMLElement | null>(null)
 let bottomObserver: IntersectionObserver | null = null
+let progressTimer: ReturnType<typeof setTimeout> | null = null
 
 const hasRootDirectMedia = computed(() => {
   if (!album.value) return false
@@ -61,6 +80,11 @@ const filteredItems = computed<MediaItem[]>(() => {
 })
 
 const displayedGridItems = computed(() => filteredItems.value.slice(0, visibleLimit.value))
+
+const canContinueReading = computed(() => {
+  if (!album.value) return false
+  return album.value.readStatus === 1 && album.value.lastReadIndex > 0
+})
 
 watch([selectedSectionId, mediaTypeFilter], () => {
   visibleLimit.value = BATCH_STEP
@@ -103,6 +127,20 @@ function openReader(mode: 'lightbox' | 'webtoon', indexInFiltered = 0) {
   readerMode.value = mode
 }
 
+function continueFromLastProgress() {
+  if (!album.value) return
+  selectedSectionId.value = 'all'
+  mediaTypeFilter.value = 'all'
+  nextTick(() => {
+    let targetIdx = album.value ? album.value.lastReadIndex : 0
+    if (album.value?.lastReadMediaId) {
+      const found = filteredItems.value.findIndex((m) => m.id === album.value?.lastReadMediaId)
+      if (found >= 0) targetIdx = found
+    }
+    openReader('lightbox', targetIdx)
+  })
+}
+
 function openFirstVideo() {
   const idx = filteredItems.value.findIndex((m) => m.mediaType === 'video')
   if (idx >= 0) {
@@ -114,6 +152,86 @@ function openFirstVideo() {
       const fullIdx = filteredItems.value.findIndex((m) => m.mediaType === 'video')
       if (fullIdx >= 0) openReader('lightbox', fullIdx)
     })
+  }
+}
+
+function handleReaderPageChange(_filteredIdx: number, item: MediaItem) {
+  if (!album.value) return
+  const globalIdx = album.value.mediaItems.findIndex((m) => m.id === item.id)
+  if (globalIdx < 0) return
+
+  const total = album.value.mediaItems.length
+  const nextStatus = globalIdx >= total - 1 ? 2 : album.value.readStatus === 2 ? 2 : 1
+
+  album.value.lastReadMediaId = item.id
+  album.value.lastReadIndex = globalIdx
+  album.value.readStatus = nextStatus
+
+  if (progressTimer) clearTimeout(progressTimer)
+  const aid = album.value.id
+  progressTimer = setTimeout(() => {
+    updateAlbumProgress(aid, {
+      lastReadMediaId: item.id,
+      lastReadIndex: globalIdx,
+      readStatus: nextStatus,
+    }).catch(() => {})
+  }, 600)
+}
+
+async function setManualReadStatus(status: 0 | 2) {
+  if (!album.value) return
+  const lastIdx = status === 2 ? Math.max(0, album.value.mediaItems.length - 1) : 0
+  await updateAlbumProgress(album.value.id, {
+    lastReadMediaId: status === 2 ? album.value.mediaItems[lastIdx]?.id : null,
+    lastReadIndex: lastIdx,
+    readStatus: status,
+  })
+  album.value.readStatus = status
+  album.value.lastReadIndex = lastIdx
+  if (status === 0) album.value.lastReadMediaId = null
+}
+
+async function handleToggleAlbumFav() {
+  if (!album.value) return
+  const res = await toggleAlbumFavorite(album.value.id)
+  album.value.isFavorite = res.isFavorite
+}
+
+async function handleToggleGridMediaFav(item: MediaItem) {
+  const res = await toggleMediaFavorite(item.id)
+  item.isFavorite = res.isFavorite
+}
+
+function openEditModal() {
+  if (!album.value) return
+  editTheme.value = album.value.themeTitle
+  editIssue.value = album.value.issueCode
+  editTagsText.value = (album.value.tags || []).join(', ')
+  showEditModal.value = true
+}
+
+async function submitEdit() {
+  if (!album.value || !editTheme.value.trim()) return
+  savingEdit.value = true
+  try {
+    const tags = editTagsText.value
+      .split(/[,，\s#]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    album.value = await patchAlbum(album.value.id, {
+      themeTitle: editTheme.value.trim(),
+      issueCode: editIssue.value.trim(),
+      tags,
+    })
+    showEditModal.value = false
+  } finally {
+    savingEdit.value = false
+  }
+}
+
+function handleCoverUpdated(mediaId: number) {
+  if (album.value) {
+    album.value.coverMediaId = mediaId
   }
 }
 
@@ -138,12 +256,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   bottomObserver?.disconnect()
+  if (progressTimer) clearTimeout(progressTimer)
 })
 </script>
 
 <template>
   <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-    <!-- 顶部返回导航 -->
     <div class="flex items-center justify-between gap-2">
       <button
         type="button"
@@ -173,13 +291,13 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else-if="album">
-      <!-- 套图头部信息与双模式一键开读卡片 -->
+      <!-- 套图头部信息与个性化操作卡片 -->
       <section
-        class="mt-4 flex flex-col gap-5 rounded-2xl border border-canvas-border bg-canvas-card p-5 sm:flex-row sm:items-center sm:p-6"
+        class="mt-4 flex flex-col gap-5 rounded-2xl border border-canvas-border bg-canvas-card p-5 sm:flex-row sm:items-start sm:p-6"
       >
         <div
           v-if="album.coverMediaId"
-          class="mx-auto h-36 w-28 shrink-0 overflow-hidden rounded-xl bg-zinc-900 shadow-lg sm:mx-0"
+          class="mx-auto h-40 w-30 shrink-0 overflow-hidden rounded-xl bg-zinc-900 shadow-lg sm:mx-0"
         >
           <img
             :src="mediaThumbUrl(album.coverMediaId)"
@@ -189,33 +307,103 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <RouterLink
-              :to="`/cosers/${album.coserId}`"
-              class="rounded-lg bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-accent transition hover:bg-accent hover:text-white"
-            >
-              {{ album.coserName }}
-            </RouterLink>
-            <span
-              v-if="album.collectionName"
-              class="rounded-lg bg-zinc-800 px-2.5 py-0.5 text-xs text-zinc-300"
-            >
-              {{ album.collectionName }}
-            </span>
-            <span
-              v-if="album.issueCode"
-              class="rounded-lg border border-zinc-700 px-2 py-0.5 font-mono text-xs text-zinc-300"
-            >
-              {{ album.issueCode }}
-            </span>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <RouterLink
+                :to="`/cosers/${album.coserId}`"
+                class="rounded-lg bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-accent transition hover:bg-accent hover:text-white"
+              >
+                {{ album.coserName }}
+              </RouterLink>
+              <span
+                v-if="album.collectionName"
+                class="rounded-lg bg-zinc-800 px-2.5 py-0.5 text-xs text-zinc-300"
+              >
+                {{ album.collectionName }}
+              </span>
+              <span
+                v-if="album.issueCode"
+                class="rounded-lg border border-zinc-700 px-2 py-0.5 font-mono text-xs text-zinc-300"
+              >
+                {{ album.issueCode }}
+              </span>
+              <span
+                v-if="album.readStatus === 2"
+                class="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-400"
+              >
+                <CheckCircle2 class="h-3 w-3" />
+                已看完
+              </span>
+            </div>
+
+            <!-- 右上角收藏套图、标记状态与编辑按钮 -->
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition"
+                :class="
+                  album.isFavorite
+                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-400'
+                    : 'border-canvas-border bg-canvas-elevated text-zinc-300 hover:border-zinc-600'
+                "
+                @click="handleToggleAlbumFav"
+              >
+                <Heart class="h-3.5 w-3.5" :class="{ 'fill-current': album.isFavorite }" />
+                {{ album.isFavorite ? '已收藏套图' : '收藏套图' }}
+              </button>
+
+              <button
+                v-if="album.readStatus !== 2"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-elevated px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600 hover:text-white"
+                title="标记整套已读完"
+                @click="setManualReadStatus(2)"
+              >
+                <BookmarkCheck class="h-3.5 w-3.5" />
+                标为已读
+              </button>
+              <button
+                v-else
+                type="button"
+                class="inline-flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-elevated px-2.5 py-1.5 text-xs text-zinc-400 hover:border-zinc-600 hover:text-white"
+                title="重置阅读进度为未读"
+                @click="setManualReadStatus(0)"
+              >
+                <RotateCcw class="h-3.5 w-3.5" />
+                重置未读
+              </button>
+
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-elevated px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600 hover:text-white"
+                @click="openEditModal"
+              >
+                <Pencil class="h-3.5 w-3.5" />
+                编辑
+              </button>
+            </div>
           </div>
 
           <h1 class="mt-2.5 text-xl font-bold leading-snug text-white sm:text-2xl">
             {{ album.themeTitle }}
           </h1>
-          <p class="mt-1 truncate font-mono text-xs text-zinc-500" :title="album.relPath">
+
+          <!-- 自定义标签胶囊 -->
+          <div v-if="album.tags && album.tags.length > 0" class="mt-2 flex flex-wrap gap-1.5">
+            <RouterLink
+              v-for="tag in album.tags"
+              :key="tag"
+              :to="{ path: '/albums', query: { q: tag } }"
+              class="rounded-full border border-zinc-700 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] text-zinc-300 transition hover:border-accent hover:text-accent"
+            >
+              #{{ tag }}
+            </RouterLink>
+          </div>
+
+          <p class="mt-1.5 truncate font-mono text-xs text-zinc-500" :title="album.relPath">
             <FolderOpen class="mr-1 inline h-3.5 w-3.5 align-text-bottom" />
             {{ album.relPath }}
+            <span v-if="album.isManualOverride" class="ml-2 text-amber-400/90">· 已开启重扫保护</span>
           </p>
 
           <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-300">
@@ -233,13 +421,28 @@ onBeforeUnmount(() => {
           <!-- 阅读模式快捷启动栏 -->
           <div class="mt-4 flex flex-wrap items-center gap-2.5">
             <button
+              v-if="canContinueReading"
+              type="button"
+              class="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-accent/20 transition hover:bg-accent-hover"
+              @click="continueFromLastProgress"
+            >
+              <Play class="h-4 w-4" />
+              继续上次阅读（第 {{ album.lastReadIndex + 1 }} / {{ album.mediaItems.length }} 项）
+            </button>
+
+            <button
               type="button"
               :disabled="filteredItems.length === 0"
-              class="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-accent/20 transition hover:bg-accent-hover disabled:opacity-50"
+              class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-50"
+              :class="
+                canContinueReading
+                  ? 'border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:border-accent hover:text-accent'
+                  : 'bg-accent text-white shadow-lg shadow-accent/20 hover:bg-accent-hover'
+              "
               @click="openReader('lightbox', 0)"
             >
               <Columns2 class="h-4 w-4" />
-              灯箱翻页阅读
+              从头灯箱翻页
             </button>
 
             <button
@@ -265,7 +468,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- 子分组切换栏（正片 / 自拍 / SP / 原片）与媒体类型过滤 -->
+      <!-- 子分组切换栏与媒体类型过滤 -->
       <section class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
@@ -312,7 +515,6 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex items-center gap-2 self-end sm:self-auto">
-          <!-- 图片/视频筛选（仅在混排套图下展示） -->
           <div
             v-if="album.imageCount > 0 && album.videoCount > 0"
             class="flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card p-1"
@@ -343,7 +545,6 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <!-- 紧凑/标准网格切换 -->
           <button
             type="button"
             class="inline-flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"
@@ -366,11 +567,10 @@ onBeforeUnmount(() => {
               : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
           "
         >
-          <button
+          <div
             v-for="(item, idx) in displayedGridItems"
             :key="item.id"
-            type="button"
-            class="group relative aspect-[3/4] w-full overflow-hidden rounded-xl border border-canvas-border text-left transition hover:border-accent/80 hover:shadow-lg"
+            class="group relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-xl border border-canvas-border transition hover:border-accent/80 hover:shadow-lg"
             :style="{ backgroundColor: item.dominantColor || '#18181d' }"
             @click="openReader('lightbox', idx)"
           >
@@ -382,16 +582,29 @@ onBeforeUnmount(() => {
               class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
             />
 
-            <!-- 序号微标 -->
             <span
               class="absolute left-1.5 top-1.5 rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur-sm"
             >
               {{ idx + 1 }}
             </span>
 
-            <!-- 视频角标与中央播放指示 -->
+            <!-- 单张红心精选按钮（已收藏常驻显示，未收藏悬停出现） -->
+            <button
+              type="button"
+              class="absolute right-1.5 top-1.5 z-10 rounded-lg p-1.5 backdrop-blur-sm transition"
+              :class="
+                item.isFavorite
+                  ? 'bg-rose-500 text-white opacity-100'
+                  : 'bg-black/55 text-zinc-200 opacity-0 hover:bg-rose-500 hover:text-white group-hover:opacity-100'
+              "
+              title="精选此画面"
+              @click.stop="handleToggleGridMediaFav(item)"
+            >
+              <Heart class="h-3 w-3" :class="{ 'fill-current': item.isFavorite }" />
+            </button>
+
             <template v-if="item.mediaType === 'video'">
-              <div class="absolute inset-0 flex items-center justify-center bg-black/25">
+              <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
                 <div
                   class="flex h-10 w-10 items-center justify-center rounded-full bg-accent/90 text-white shadow-md transition group-hover:scale-110"
                 >
@@ -404,14 +617,10 @@ onBeforeUnmount(() => {
                 {{ item.durationSec ? formatDuration(item.durationSec) : 'VIDEO' }}
               </span>
             </template>
-          </button>
+          </div>
         </div>
 
-        <!-- 滚动自动续接哨兵 -->
-        <div
-          ref="loadMoreTrigger"
-          class="py-6 text-center text-xs text-zinc-500"
-        >
+        <div ref="loadMoreTrigger" class="py-6 text-center text-xs text-zinc-500">
           <span v-if="visibleLimit < filteredItems.length">
             正在加载更多缩略图 ({{ displayedGridItems.length }} / {{ filteredItems.length }})...
           </span>
@@ -427,8 +636,12 @@ onBeforeUnmount(() => {
         :items="filteredItems"
         :start-index="readerStartIndex"
         :album-title="album.themeTitle"
+        :album-id="album.id"
+        :coser-id="album.coserId"
         @close="readerMode = 'closed'"
         @switch-to-webtoon="switchToWebtoon"
+        @page-change="handleReaderPageChange"
+        @cover-updated="handleCoverUpdated"
       />
 
       <!-- 模式二：全屏条漫纵向连续阅读器 -->
@@ -439,7 +652,81 @@ onBeforeUnmount(() => {
         :album-title="album.themeTitle"
         @close="readerMode = 'closed'"
         @switch-to-lightbox="switchToLightbox"
+        @page-change="handleReaderPageChange"
       />
+
+      <!-- 编辑套图元数据弹窗 -->
+      <div
+        v-if="showEditModal"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        @click.self="showEditModal = false"
+      >
+        <div class="w-full max-w-md rounded-2xl border border-canvas-border bg-canvas-card p-6 shadow-2xl">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold text-white">编辑作品信息</h3>
+            <button
+              type="button"
+              class="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+              @click="showEditModal = false"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+
+          <div class="mt-4 space-y-4 text-xs">
+            <div>
+              <label class="mb-1.5 block font-medium text-zinc-300">作品主题 / 角色名</label>
+              <input
+                v-model="editTheme"
+                type="text"
+                class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+              />
+            </div>
+
+            <div>
+              <label class="mb-1.5 block font-medium text-zinc-300">期号 / 编号</label>
+              <input
+                v-model="editIssue"
+                type="text"
+                placeholder="如：NO.001 或 2024.05"
+                class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+              />
+            </div>
+
+            <div>
+              <label class="mb-1.5 block font-medium text-zinc-300">自定义标签（逗号或空格分隔）</label>
+              <input
+                v-model="editTagsText"
+                type="text"
+                placeholder="如：蕾姆 花嫁 白丝"
+                class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+              />
+            </div>
+
+            <p class="text-[11px] text-zinc-500">
+              自定义标签可直接用于全局主题搜索；所有修改均受重扫保护，不改动源目录结构。
+            </p>
+          </div>
+
+          <div class="mt-6 flex justify-end gap-2.5">
+            <button
+              type="button"
+              class="rounded-xl border border-canvas-border px-4 py-2 text-xs text-zinc-300 hover:border-zinc-600"
+              @click="showEditModal = false"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              :disabled="savingEdit || !editTheme.trim()"
+              class="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+              @click="submitEdit"
+            >
+              {{ savingEdit ? '保存中...' : '保存修改' }}
+            </button>
+          </div>
+        </div>
+      </div>
     </template>
   </div>
 </template>

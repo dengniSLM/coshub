@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { X, Maximize2, Columns2, Film } from '@lucide/vue'
-import type { MediaItem } from '@/api/client'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { X, Maximize2, Columns2, Film, Heart } from '@lucide/vue'
+import { toggleMediaFavorite, type MediaItem } from '@/api/client'
 import {
   formatBytes,
   formatDuration,
@@ -19,13 +19,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   switchToLightbox: [index: number]
+  pageChange: [index: number, item: MediaItem]
 }>()
 
 const scrollContainer = ref<HTMLElement | null>(null)
 const activeIndex = ref(props.startIndex)
 const widthMode = ref<'comfortable' | 'wide' | 'full'>('comfortable')
 
-// 记录进入可视窗口前后 2500px 的索引集合，保证单套千张大图也仅激活十余个 DOM <img>
 const mountedSet = reactive(new Set<number>())
 const playingVideoSet = reactive(new Set<number>())
 
@@ -42,6 +42,18 @@ const containerMaxWidthClass = computed(() => {
       return 'max-w-none'
   }
 })
+
+watch(activeIndex, (idx) => {
+  const item = props.items[idx]
+  if (item) {
+    emit('pageChange', idx, item)
+  }
+})
+
+async function handleToggleItemFav(item: MediaItem) {
+  const res = await toggleMediaFavorite(item.id)
+  item.isFavorite = res.isFavorite
+}
 
 function itemAspectRatioStyle(item: MediaItem): Record<string, string> {
   const bg = item.dominantColor || '#18181d'
@@ -129,6 +141,9 @@ function onKeyDown(e: KeyboardEvent) {
     emit('close')
   } else if (e.key === 'm' || e.key === 'M') {
     emit('switchToLightbox', activeIndex.value)
+  } else if (e.key === 's' || e.key === 'S' || e.key === 'f' || e.key === 'F') {
+    const cur = props.items[activeIndex.value]
+    if (cur) handleToggleItemFav(cur)
   }
 }
 
@@ -136,6 +151,10 @@ onMounted(() => {
   document.body.style.overflow = 'hidden'
   window.addEventListener('keydown', onKeyDown)
   activateRangeAround(props.startIndex)
+  const initItem = props.items[props.startIndex]
+  if (initItem) {
+    emit('pageChange', props.startIndex, initItem)
+  }
   nextTick(() => {
     setupObservers()
     if (props.startIndex > 0) {
@@ -154,7 +173,6 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="fixed inset-0 z-50 flex flex-col bg-zinc-950">
-    <!-- 顶部毛玻璃导航工具栏 -->
     <header
       class="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-black/80 px-3 py-2.5 backdrop-blur-md sm:px-6"
     >
@@ -177,7 +195,25 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="flex items-center gap-2">
-        <!-- 阅读画幅宽度切换（桌面端） -->
+        <button
+          v-if="items[activeIndex]"
+          type="button"
+          class="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
+          :class="
+            items[activeIndex].isFavorite
+              ? 'border-rose-500 bg-rose-500/20 text-rose-300'
+              : 'border-white/15 bg-white/10 text-zinc-200 hover:bg-white/20'
+          "
+          title="收藏当前可见图片 (S / F)"
+          @click="handleToggleItemFav(items[activeIndex])"
+        >
+          <Heart
+            class="h-3.5 w-3.5"
+            :class="{ 'fill-current text-rose-400': items[activeIndex].isFavorite }"
+          />
+          <span class="hidden sm:inline">精选</span>
+        </button>
+
         <div class="hidden items-center gap-1 rounded-xl border border-white/10 bg-white/5 p-1 md:flex">
           <button
             type="button"
@@ -205,7 +241,6 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <!-- 无损切回灯箱模式 -->
         <button
           type="button"
           class="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition hover:border-accent hover:bg-accent"
@@ -213,22 +248,20 @@ onBeforeUnmount(() => {
           @click="emit('switchToLightbox', activeIndex)"
         >
           <Columns2 class="h-3.5 w-3.5" />
-          <span>切至灯箱模式</span>
+          <span>切至灯箱</span>
         </button>
       </div>
     </header>
 
-    <!-- 连续纵向滚动主视口 -->
     <div ref="scrollContainer" class="flex-1 overflow-y-auto scroll-smooth">
       <div class="mx-auto w-full space-y-1.5 pb-24" :class="containerMaxWidthClass">
         <div
           v-for="(item, idx) in items"
           :key="item.id"
           :data-webtoon-idx="idx"
-          class="relative w-full overflow-hidden"
+          class="group relative w-full overflow-hidden"
           :style="itemAspectRatioStyle(item)"
         >
-          <!-- 图片条目 -->
           <template v-if="item.mediaType === 'image'">
             <img
               v-if="mountedSet.has(idx)"
@@ -237,20 +270,35 @@ onBeforeUnmount(() => {
               decoding="async"
               class="block h-full w-full object-contain"
             />
-            <button
-              type="button"
-              class="absolute right-2.5 top-2.5 rounded-lg bg-black/55 px-2 py-1 text-[10px] text-zinc-300 opacity-0 backdrop-blur-md transition hover:bg-accent hover:text-white focus:opacity-100 group-hover:opacity-100 sm:opacity-70"
-              title="在灯箱中放大查看此图"
-              @click="emit('switchToLightbox', idx)"
-            >
-              <span class="inline-flex items-center gap-1">
-                <Maximize2 class="h-3 w-3" />
-                #{{ idx + 1 }}
-              </span>
-            </button>
+            <div class="absolute right-2.5 top-2.5 flex items-center gap-1.5">
+              <button
+                type="button"
+                class="rounded-lg p-1.5 backdrop-blur-md transition"
+                :class="
+                  item.isFavorite
+                    ? 'bg-rose-500 text-white'
+                    : 'bg-black/55 text-zinc-300 opacity-75 hover:bg-rose-500 hover:text-white'
+                "
+                title="精选此图"
+                @click.stop="handleToggleItemFav(item)"
+              >
+                <Heart class="h-3.5 w-3.5" :class="{ 'fill-current': item.isFavorite }" />
+              </button>
+
+              <button
+                type="button"
+                class="rounded-lg bg-black/55 px-2 py-1 text-[10px] text-zinc-300 opacity-75 backdrop-blur-md transition hover:bg-accent hover:text-white"
+                title="在灯箱中放大查看此图"
+                @click="emit('switchToLightbox', idx)"
+              >
+                <span class="inline-flex items-center gap-1">
+                  <Maximize2 class="h-3 w-3" />
+                  #{{ idx + 1 }}
+                </span>
+              </button>
+            </div>
           </template>
 
-          <!-- 视频条目（点击即在流内原地播放） -->
           <template v-else>
             <div class="flex h-full min-h-[260px] w-full flex-col items-center justify-center bg-zinc-900 p-4">
               <video
@@ -289,7 +337,6 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 底部快速跳页进度滑块栏 -->
     <footer
       v-if="items.length > 1"
       class="z-20 flex items-center gap-3 border-t border-white/10 bg-black/80 px-4 py-2 backdrop-blur-md sm:px-8"

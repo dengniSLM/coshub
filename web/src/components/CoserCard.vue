@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Archive, Film, Image as ImageIcon } from '@lucide/vue'
+import { Archive, Film, Heart, Image as ImageIcon } from '@lucide/vue'
 import type { Coser } from '@/api/client'
 import { formatBytes, mediaThumbUrl } from '@/utils/format'
 
@@ -38,13 +38,21 @@ const imgFailed = ref(false)
 
       <!-- 顶部徽标层 -->
       <div class="absolute inset-x-2.5 top-2.5 flex items-start justify-between gap-1.5">
-        <span
-          v-if="coser.codePrefix"
-          class="rounded-md bg-black/65 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-200 backdrop-blur-md"
-        >
-          #{{ coser.codePrefix }}
-        </span>
-        <span v-else />
+        <div class="flex items-center gap-1">
+          <span
+            v-if="coser.isFavorite"
+            class="inline-flex h-5 w-5 items-center justify-center rounded-md bg-rose-500/90 text-white shadow-sm backdrop-blur-md"
+            title="已收藏 Coser"
+          >
+            <Heart class="h-3 w-3 fill-current" />
+          </span>
+          <span
+            v-if="coser.codePrefix"
+            class="rounded-md bg-black/65 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-200 backdrop-blur-md"
+          >
+            #{{ coser.codePrefix }}
+          </span>
+        </div>
 
         <span
           v-if="coser.archiveCount > 0"

@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Film, Image as ImageIcon } from '@lucide/vue'
+import { Check, Film, Heart, Image as ImageIcon } from '@lucide/vue'
 import type { Album } from '@/api/client'
 import { formatBytes, mediaThumbUrl } from '@/utils/format'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     album: Album
     showCoser?: boolean
@@ -17,6 +17,15 @@ withDefaults(
 
 const imgLoaded = ref(false)
 const imgFailed = ref(false)
+
+const totalMediaCount = computed(() => Math.max(1, props.album.imageCount + props.album.videoCount))
+const readProgressPct = computed(() => {
+  if (props.album.readStatus === 2) return 100
+  if (props.album.readStatus === 1) {
+    return Math.min(98, Math.max(5, Math.round(((props.album.lastReadIndex + 1) / totalMediaCount.value) * 100)))
+  }
+  return 0
+})
 </script>
 
 <template>
@@ -42,17 +51,25 @@ const imgFailed = ref(false)
         <ImageIcon class="h-8 w-8 opacity-60" />
       </div>
 
-      <!-- 顶部期号与媒体数量角标 -->
+      <!-- 顶部期号、收藏红心与媒体数量角标 -->
       <div class="absolute inset-x-2.5 top-2.5 flex items-start justify-between gap-1.5">
-        <span
-          v-if="album.issueCode"
-          class="max-w-[55%] truncate rounded-md bg-black/70 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-200 backdrop-blur-md"
-        >
-          {{ album.issueCode }}
-        </span>
-        <span v-else />
+        <div class="flex min-w-0 items-center gap-1">
+          <span
+            v-if="album.isFavorite"
+            class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-rose-500/90 text-white shadow-sm backdrop-blur-md"
+            title="已收藏套图"
+          >
+            <Heart class="h-3 w-3 fill-current" />
+          </span>
+          <span
+            v-if="album.issueCode"
+            class="truncate rounded-md bg-black/70 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-200 backdrop-blur-md"
+          >
+            {{ album.issueCode }}
+          </span>
+        </div>
 
-        <div class="flex items-center gap-1">
+        <div class="flex shrink-0 items-center gap-1">
           <span
             v-if="album.imageCount > 0"
             class="rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-zinc-200 backdrop-blur-md"
@@ -69,13 +86,34 @@ const imgFailed = ref(false)
         </div>
       </div>
 
-      <!-- 二级合集胶囊（若有） -->
-      <div v-if="album.collectionName" class="absolute bottom-2 left-2.5">
+      <!-- 底部二级分类与阅读状态角标 -->
+      <div class="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-1.5">
         <span
-          class="rounded-md bg-black/65 px-2 py-0.5 text-[10px] text-zinc-300 backdrop-blur-md"
+          v-if="album.collectionName"
+          class="truncate rounded-md bg-black/65 px-2 py-0.5 text-[10px] text-zinc-300 backdrop-blur-md"
         >
           {{ album.collectionName }}
         </span>
+        <span v-else />
+
+        <span
+          v-if="album.readStatus === 2"
+          class="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-emerald-500/85 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-950 backdrop-blur-md"
+        >
+          <Check class="h-2.5 w-2.5" />
+          已读
+        </span>
+        <span
+          v-else-if="album.readStatus === 1"
+          class="shrink-0 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-accent backdrop-blur-md"
+        >
+          {{ album.lastReadIndex + 1 }}/{{ totalMediaCount }}
+        </span>
+      </div>
+
+      <!-- 阅读中底部细进度条 -->
+      <div v-if="album.readStatus === 1" class="absolute inset-x-0 bottom-0 h-1 bg-black/60">
+        <div class="h-full bg-accent transition-all" :style="{ width: `${readProgressPct}%` }" />
       </div>
     </div>
 
