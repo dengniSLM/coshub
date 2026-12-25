@@ -13,6 +13,7 @@ import (
 
 	"github.com/dengniSLM/coshub/backend/internal/api"
 	"github.com/dengniSLM/coshub/backend/internal/config"
+	"github.com/dengniSLM/coshub/backend/internal/media"
 	"github.com/dengniSLM/coshub/backend/internal/scanner"
 	"github.com/dengniSLM/coshub/backend/internal/store"
 )
@@ -35,10 +36,15 @@ func main() {
 		}
 	}
 
+	appCtx, appCancel := context.WithCancel(context.Background())
+	defer appCancel()
+
+	mediaProc := media.NewProcessor(cfg.MediaRoot, cfg.CacheRoot, cfg.VAAPIDevice, logger)
+
 	var st *store.Store
 	var scanEngine *scanner.Engine
 	if cfg.DatabaseURL != "" {
-		initCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		initCtx, cancel := context.WithTimeout(appCtx, 15*time.Second)
 		var err error
 		st, err = store.Open(initCtx, cfg.DatabaseURL)
 		cancel()
@@ -48,7 +54,12 @@ func main() {
 		}
 		defer st.Close()
 		logger.Info("PostgreSQL 数据库连接与 Schema 自动迁移已完成")
+
+		thumbPool := media.NewWorkerPool(st, mediaProc, cfg.ThumbWorkers, logger)
+		thumbPool.Start(appCtx)
+
 		scanEngine = scanner.NewEngine(cfg.MediaRoot, st, logger)
+		scanEngine.SetAfterScanHook(thumbPool.Wake)
 	} else {
 		logger.Warn("未配置 DATABASE_URL，服务以无数据库模式启动")
 	}
@@ -56,7 +67,7 @@ func main() {
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           api.NewRouter(cfg, st, scanEngine, logger),
+		Handler:           api.NewRouter(cfg, st, scanEngine, mediaProc, logger),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
