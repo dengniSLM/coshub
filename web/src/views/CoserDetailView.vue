@@ -11,9 +11,7 @@ import {
   Heart,
   Pencil,
   X,
-  Play,
   RefreshCw,
-  KeyRound,
 } from '@lucide/vue'
 import {
   enqueueArchiveExtraction,
@@ -23,13 +21,13 @@ import {
   fetchCoserDetail,
   patchCoser,
   toggleCoserFavorite,
-  type ActiveArchiveJob,
   type Album,
   type ArchivePackage,
   type ArchiveQueueStatus,
   type CoserDetail,
 } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
+import ArchiveTreeExplorer from '@/components/ArchiveTreeExplorer.vue'
 import { formatBytes, mediaThumbUrl } from '@/utils/format'
 
 const route = useRoute()
@@ -54,8 +52,10 @@ const loadingArchives = ref(false)
 const archiveQueue = ref<ArchiveQueueStatus | null>(null)
 const extractingCoserArchives = ref(false)
 const deleteSourceOnCoserExtract = ref(true)
+const coserExtractBanner = ref('')
 const coserExtractError = ref('')
 const showPwdModal = ref(false)
+const showConfirmAllCoserModal = ref(false)
 const pwdTargetArchive = ref<ArchivePackage | null>(null)
 const pwdInput = ref('')
 
@@ -146,33 +146,20 @@ async function loadArchives() {
   }
 }
 
-function getPkgActiveJob(id: number): ActiveArchiveJob | undefined {
-  return archiveQueue.value?.activeJobs?.find((j) => j.archiveId === id)
-}
-
-function isPkgActive(id: number): boolean {
-  return Boolean(getPkgActiveJob(id)) || archiveQueue.value?.currentJob?.archiveId === id
-}
-
-function isPkgQueued(id: number): boolean {
-  return Boolean(archiveQueue.value?.queuedArchiveIds?.includes(id))
-}
-
-async function handleExtractPkg(arch: ArchivePackage) {
-  if (arch.status === 'NEED_PASSWORD') {
-    pwdTargetArchive.value = arch
-    pwdInput.value = ''
-    showPwdModal.value = true
-    return
-  }
+async function handleExtractCoserIds(ids: number[], label: string) {
+  if (ids.length === 0) return
   coserExtractError.value = ''
+  coserExtractBanner.value = ''
   extractingCoserArchives.value = true
   try {
     const res = await enqueueArchiveExtraction({
-      ids: [arch.id],
+      ids,
       deleteSource: deleteSourceOnCoserExtract.value,
     })
     archiveQueue.value = res.queue
+    if (ids.length > 1) {
+      coserExtractBanner.value = `已将${label}共 ${res.enqueuedCount || ids.length} 个归档包推入后台队列（最大 3 路并行）`
+    }
     await loadArchives()
   } catch (err) {
     coserExtractError.value = err instanceof Error ? err.message : '入队解压失败'
@@ -182,9 +169,16 @@ async function handleExtractPkg(arch: ArchivePackage) {
   }
 }
 
+function openCoserPwdModal(arch: ArchivePackage) {
+  pwdTargetArchive.value = arch
+  pwdInput.value = ''
+  showPwdModal.value = true
+}
+
 async function handleExtractAllCoserArchives() {
   if (!coserId.value || archives.value.length === 0) return
   coserExtractError.value = ''
+  coserExtractBanner.value = ''
   extractingCoserArchives.value = true
   try {
     const res = await enqueueArchiveExtraction({
@@ -192,8 +186,11 @@ async function handleExtractAllCoserArchives() {
       deleteSource: deleteSourceOnCoserExtract.value,
     })
     archiveQueue.value = res.queue
+    showConfirmAllCoserModal.value = false
+    coserExtractBanner.value = `已将该 Coser 下 ${res.enqueuedCount} 个归档包推入后台队列`
     await loadArchives()
   } catch (err) {
+    showConfirmAllCoserModal.value = false
     coserExtractError.value = err instanceof Error ? err.message : '批量入队解压失败'
     await loadArchives()
   } finally {
@@ -503,7 +500,7 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- Tab 2: 待解压归档清单 -->
+    <!-- Tab 2: 待解压归档树形目录预览与节点批量解压 -->
     <section v-if="activeTab === 'archives'" class="mt-5">
       <div
         v-if="(archiveQueue?.stoppedByLowDisk && archiveQueue.stopReason) || coserExtractError"
@@ -513,136 +510,78 @@ onBeforeUnmount(() => {
       </div>
 
       <div
-        v-if="archives.length > 0"
-        class="mb-4 flex flex-wrap items-center justify-between gap-3"
+        v-if="coserExtractBanner"
+        class="mb-4 flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300"
       >
-        <div class="text-xs text-zinc-400">
-          <span v-if="archiveQueue?.running" class="inline-flex items-center gap-1.5 text-amber-300">
-            <RefreshCw class="h-3.5 w-3.5 animate-spin" />
-            后台 {{ archiveQueue.activeCount ?? 1 }}/{{ archiveQueue.maxConcurrency ?? 3 }} 路并行解压中（队列剩余 {{ archiveQueue.queuedCount }}，NAS 剩余空间 {{ (archiveQueue.diskFreePercent ?? 0).toFixed(1) }}%）
-          </span>
-          <span v-else>
-            共 <strong class="text-white">{{ archives.length }}</strong> 个待解压归档包（最大 3 路并行解压，空间低于 10% 自动收尾停止）
-          </span>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
-            <input
-              v-model="deleteSourceOnCoserExtract"
-              type="checkbox"
-              class="rounded border-zinc-600 bg-zinc-800 text-accent focus:ring-0"
-            />
-            解压后删两层源包 & 除广告
-          </label>
-
-          <button
-            type="button"
-            :disabled="extractingCoserArchives"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-accent/20 transition hover:bg-accent-hover disabled:opacity-50"
-            @click="handleExtractAllCoserArchives"
-          >
-            <Play class="h-3.5 w-3.5" />
-            一键解压该 Coser 全部 ({{ archives.length }})
-          </button>
-        </div>
+        <span>{{ coserExtractBanner }}</span>
+        <button type="button" class="text-emerald-400 hover:underline" @click="coserExtractBanner = ''">
+          关闭
+        </button>
       </div>
 
       <div
-        v-if="archives.length === 0 && !loadingArchives"
-        class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-14 text-center text-sm text-zinc-500"
+        v-if="archiveQueue?.running"
+        class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
       >
-        该 Coser 目录下没有未解压归档包
+        <span class="inline-flex items-center gap-2 font-medium">
+          <RefreshCw class="h-3.5 w-3.5 animate-spin text-amber-300" />
+          后台 {{ archiveQueue.activeCount ?? 1 }}/{{ archiveQueue.maxConcurrency ?? 3 }} 路并行剥壳中（队列等待 {{ archiveQueue.queuedCount }}）
+        </span>
+        <span class="font-mono text-[11px] text-amber-300/90">
+          NAS 剩余空间 {{ (archiveQueue.diskFreePercent ?? 0).toFixed(1) }}%（低于 {{ archiveQueue.minFreePercent ?? 10 }}% 收尾即停）
+        </span>
       </div>
 
-      <div v-else class="overflow-hidden rounded-2xl border border-canvas-border bg-canvas-card">
-        <div class="overflow-x-auto">
-          <table class="min-w-full divide-y divide-canvas-border text-left text-xs">
-            <thead class="bg-canvas-elevated text-zinc-400">
-              <tr>
-                <th class="px-4 py-3 font-medium">批次 / 子目录</th>
-                <th class="px-4 py-3 font-medium">归档文件名</th>
-                <th class="px-4 py-3 font-medium">魔数识别格式</th>
-                <th class="px-4 py-3 font-medium">分卷数</th>
-                <th class="px-4 py-3 font-medium">总大小</th>
-                <th class="px-4 py-3 font-medium">状态</th>
-                <th class="px-4 py-3 text-right font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-canvas-border/70 text-zinc-200">
-              <tr v-for="arch in archives" :key="arch.id" class="hover:bg-white/[0.02]">
-                <td class="px-4 py-3 text-zinc-400">{{ arch.batchLabel || '-' }}</td>
-                <td class="px-4 py-3 font-mono font-medium text-white">{{ arch.fileName }}</td>
-                <td class="px-4 py-3">
-                  <span
-                    class="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-amber-300"
-                  >
-                    {{ arch.detectedFormat }}
-                  </span>
-                </td>
-                <td class="px-4 py-3 text-zinc-400">{{ arch.volumePaths.length }}</td>
-                <td class="px-4 py-3 font-mono text-zinc-300">
-                  {{ formatBytes(arch.totalSizeBytes) }}
-                </td>
-                <td class="px-4 py-3">
-                  <span
-                    v-if="isPkgActive(arch.id)"
-                    class="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-medium text-amber-300"
-                  >
-                    <RefreshCw class="h-3 w-3 animate-spin" />
-                    第 {{ getPkgActiveJob(arch.id)?.currentLayer ?? 1 }} 层解压中
-                  </span>
-                  <span
-                    v-else-if="isPkgQueued(arch.id) || arch.status === 'QUEUED'"
-                    class="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] text-sky-300"
-                  >
-                    排队中
-                  </span>
-                  <span
-                    v-else-if="arch.status === 'NEED_PASSWORD'"
-                    class="rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-medium text-rose-300"
-                    :title="arch.errorMessage"
-                  >
-                    密码未命中
-                  </span>
-                  <span
-                    v-else-if="arch.status === 'FAILED'"
-                    class="rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] text-rose-300"
-                    :title="arch.errorMessage"
-                  >
-                    解压异常
-                  </span>
-                  <span v-else class="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] text-zinc-400">
-                    待解压
-                  </span>
-                </td>
-                <td class="px-4 py-3 text-right">
-                  <button
-                    v-if="arch.status === 'NEED_PASSWORD'"
-                    type="button"
-                    class="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500 hover:text-zinc-950"
-                    @click="handleExtractPkg(arch)"
-                  >
-                    <KeyRound class="h-3 w-3" />
-                    输密重试
-                  </button>
-                  <button
-                    v-else
-                    type="button"
-                    :disabled="isPkgActive(arch.id) || isPkgQueued(arch.id) || extractingCoserArchives"
-                    class="inline-flex items-center gap-1 rounded-lg border border-canvas-border bg-canvas-elevated px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-accent hover:bg-accent hover:text-white disabled:opacity-40"
-                    @click="handleExtractPkg(arch)"
-                  >
-                    <Play class="h-3 w-3" />
-                    解压
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+      <ArchiveTreeExplorer
+        v-model:delete-source="deleteSourceOnCoserExtract"
+        :archives="archives"
+        :queue-status="archiveQueue"
+        :submitting="extractingCoserArchives"
+        :strip-top-coser-segment="true"
+        :show-coser-link="false"
+        empty-text="该 Coser 目录下没有未解压归档包"
+        @extract-ids="handleExtractCoserIds"
+        @extract-all="
+          archives.length > 12 ? (showConfirmAllCoserModal = true) : handleExtractAllCoserArchives()
+        "
+        @prompt-password="openCoserPwdModal"
+      />
+    </section>
+
+    <!-- 一键解压该 Coser 全部归档确认弹窗 -->
+    <div
+      v-if="showConfirmAllCoserModal && coser"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      @click.self="showConfirmAllCoserModal = false"
+    >
+      <div class="w-full max-w-md rounded-2xl border border-canvas-border bg-canvas-card p-6 shadow-2xl">
+        <h3 class="text-base font-semibold text-white">
+          解压「{{ coser.name }}」下的全部归档包？
+        </h3>
+        <p class="mt-2.5 text-xs leading-relaxed text-zinc-400">
+          即将把该 Coser 下的全部
+          <strong class="text-white">{{ archives.length }}</strong>
+          个归档包推入后台队列（最大 3 路并行解压，NAS 剩余空间低于 10% 时自动收尾停机）。
+        </p>
+        <div class="mt-6 flex justify-end gap-2.5">
+          <button
+            type="button"
+            class="rounded-xl border border-canvas-border px-4 py-2 text-xs text-zinc-300"
+            @click="showConfirmAllCoserModal = false"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            :disabled="extractingCoserArchives"
+            class="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+            @click="handleExtractAllCoserArchives"
+          >
+            确认全部入队
+          </button>
         </div>
       </div>
-    </section>
+    </div>
 
     <!-- 补充解压密码模态框 -->
     <div

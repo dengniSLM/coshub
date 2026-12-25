@@ -9,14 +9,12 @@ import {
   AlertCircle,
   Trash2,
   KeyRound,
-  Play,
   Square,
   Eye,
   EyeOff,
   Plus,
   ExternalLink,
   History,
-  Search,
   X,
 } from '@lucide/vue'
 import {
@@ -32,7 +30,6 @@ import {
   patchArchivePassword,
   triggerLibraryScan,
   upsertArchivePassword,
-  type ActiveArchiveJob,
   type ArchiveExtractionLog,
   type ArchivePackage,
   type ArchivePassword,
@@ -40,6 +37,7 @@ import {
   type JunkFile,
   type LibraryStatusResponse,
 } from '@/api/client'
+import ArchiveTreeExplorer from '@/components/ArchiveTreeExplorer.vue'
 import { formatBytes } from '@/utils/format'
 
 const statusResp = ref<LibraryStatusResponse | null>(null)
@@ -53,9 +51,7 @@ const triggering = ref(false)
 const actionBanner = ref('')
 const errorBanner = ref('')
 
-// 归档筛选、批量解压选项与实时队列
-const archiveFilterText = ref('')
-const selectedArchiveIds = ref<number[]>([])
+// 归档批量解压选项与实时队列
 const deleteSourceAfterExtract = ref(true)
 const queueStatus = ref<ArchiveQueueStatus | null>(null)
 const submittingExtract = ref(false)
@@ -91,23 +87,6 @@ const thumbProgressPct = computed(() => {
 })
 
 const enabledPasswordCount = computed(() => passwords.value.filter((p) => p.enabled).length)
-
-const queuedIdSet = computed(() => new Set(queueStatus.value?.queuedArchiveIds || []))
-
-const filteredArchives = computed(() => {
-  const q = archiveFilterText.value.trim().toLowerCase()
-  if (!q) return archives.value
-  return archives.value.filter(
-    (a) =>
-      a.fileName.toLowerCase().includes(q) ||
-      a.batchLabel.toLowerCase().includes(q) ||
-      (a.coserName && a.coserName.toLowerCase().includes(q)),
-  )
-})
-
-const totalArchiveBytes = computed(() =>
-  archives.value.reduce((acc, item) => acc + item.totalSizeBytes, 0),
-)
 
 const totalJunkBytes = computed(() =>
   junkFiles.value.reduce((acc, item) => acc + item.fileSizeBytes, 0),
@@ -145,8 +124,6 @@ async function refreshStatusAndJobs() {
 async function loadArchives() {
   const res = await fetchArchives()
   archives.value = res.items
-  const validSet = new Set(res.items.map((a) => a.id))
-  selectedArchiveIds.value = selectedArchiveIds.value.filter((id) => validSet.has(id))
 }
 
 async function loadPasswords() {
@@ -170,57 +147,20 @@ async function startScan(mode: 'incremental' | 'full') {
   }
 }
 
-function getActiveJob(archId: number): ActiveArchiveJob | undefined {
-  return queueStatus.value?.activeJobs?.find((j) => j.archiveId === archId)
-}
-
-function isArchiveActive(archId: number): boolean {
-  return Boolean(getActiveJob(archId)) || queueStatus.value?.currentJob?.archiveId === archId
-}
-
-function isArchiveQueued(archId: number): boolean {
-  return queuedIdSet.value.has(archId)
-}
-
-function toggleSelectAllArchives(checked: boolean) {
-  selectedArchiveIds.value = checked ? filteredArchives.value.map((a) => a.id) : []
-}
-
-async function handleExtractSingle(arch: ArchivePackage) {
-  if (arch.status === 'NEED_PASSWORD') {
-    openPasswordPrompt(arch)
-    return
-  }
+async function handleExtractByIds(ids: number[], label: string) {
+  if (ids.length === 0) return
   submittingExtract.value = true
   try {
     const res = await enqueueArchiveExtraction({
-      ids: [arch.id],
+      ids,
       deleteSource: deleteSourceAfterExtract.value,
     })
     queueStatus.value = res.queue
-    await loadArchives()
-  } catch (err) {
-    showError(err)
-    await refreshStatusAndJobs()
-  } finally {
-    submittingExtract.value = false
-  }
-}
-
-async function handleExtractSelected() {
-  if (selectedArchiveIds.value.length === 0) return
-  submittingExtract.value = true
-  try {
-    const count = selectedArchiveIds.value.length
-    const res = await enqueueArchiveExtraction({
-      ids: selectedArchiveIds.value,
-      deleteSource: deleteSourceAfterExtract.value,
-    })
-    queueStatus.value = res.queue
-    selectedArchiveIds.value = []
-    showBanner(
-      `已将 ${res.enqueuedCount || count} 个归档包推入后台队列（最大 ${res.queue.maxConcurrency ?? 3} 路并行解压）`,
-    )
+    if (ids.length > 1) {
+      showBanner(
+        `已将${label}共 ${res.enqueuedCount || ids.length} 个压缩包推入后台队列（最大 ${res.queue.maxConcurrency ?? 3} 路并行解压）`,
+      )
+    }
     await loadArchives()
   } catch (err) {
     showError(err)
@@ -681,184 +621,19 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <!-- 面板 1：未解压归档列表与双层一键解压 -->
+    <!-- 面板 1：未解压归档树形浏览器与按节点一键批量解压 -->
     <section v-if="activePanel === 'archives'" class="mt-4">
-      <div v-if="archives.length > 0" class="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div class="flex flex-wrap items-center gap-3">
-          <div class="relative w-full sm:w-64">
-            <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-            <input
-              v-model="archiveFilterText"
-              type="search"
-              placeholder="筛选批次、期号或 Coser..."
-              class="w-full rounded-xl border border-canvas-border bg-canvas-card py-1.5 pl-8 pr-3 text-xs text-white placeholder-zinc-500 outline-none focus:border-accent"
-            />
-          </div>
-
-          <span class="text-xs text-zinc-400">
-            合计 <strong class="text-white">{{ archives.length }}</strong> 个包（{{
-              formatBytes(totalArchiveBytes)
-            }}）
-          </span>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
-            <input
-              v-model="deleteSourceAfterExtract"
-              type="checkbox"
-              class="rounded border-zinc-600 bg-zinc-800 text-accent focus:ring-0"
-            />
-            解压校验成功后删两层源包 & 剔除垃圾
-          </label>
-
-          <button
-            v-if="selectedArchiveIds.length > 0"
-            type="button"
-            :disabled="submittingExtract"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg shadow-accent/20 transition hover:bg-accent-hover disabled:opacity-50"
-            @click="handleExtractSelected"
-          >
-            <Play class="h-3.5 w-3.5" />
-            解压已选 ({{ selectedArchiveIds.length }})
-          </button>
-
-          <button
-            type="button"
-            :disabled="submittingExtract"
-            class="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500 hover:text-zinc-950 disabled:opacity-50"
-            @click="showConfirmExtractAllModal = true"
-          >
-            <Play class="h-3.5 w-3.5" />
-            全部入队自动解压
-          </button>
-        </div>
-      </div>
-
-      <div
-        v-if="filteredArchives.length === 0"
-        class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-12 text-center text-sm text-zinc-500"
-      >
-        {{ archives.length === 0 ? '所有归档压缩包均已解压完毕！' : '未找到匹配的归档包' }}
-      </div>
-      <div v-else class="overflow-hidden rounded-2xl border border-canvas-border bg-canvas-card">
-        <div class="overflow-x-auto">
-          <table class="min-w-full divide-y divide-canvas-border text-left text-xs">
-            <thead class="bg-canvas-elevated text-zinc-400">
-              <tr>
-                <th class="w-10 px-4 py-3">
-                  <input
-                    type="checkbox"
-                    :checked="
-                      selectedArchiveIds.length === filteredArchives.length &&
-                      filteredArchives.length > 0
-                    "
-                    class="rounded border-zinc-600 bg-zinc-800 text-accent focus:ring-0"
-                    @change="toggleSelectAllArchives(($event.target as HTMLInputElement).checked)"
-                  />
-                </th>
-                <th class="px-4 py-3 font-medium">所属 Coser</th>
-                <th class="px-4 py-3 font-medium">批次目录</th>
-                <th class="px-4 py-3 font-medium">文件名</th>
-                <th class="px-4 py-3 font-medium">格式</th>
-                <th class="px-4 py-3 font-medium">大小</th>
-                <th class="px-4 py-3 font-medium">状态</th>
-                <th class="px-4 py-3 text-right font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-canvas-border/70 text-zinc-200">
-              <tr v-for="arch in filteredArchives" :key="arch.id" class="hover:bg-white/[0.02]">
-                <td class="px-4 py-3">
-                  <input
-                    v-model="selectedArchiveIds"
-                    :value="arch.id"
-                    type="checkbox"
-                    class="rounded border-zinc-600 bg-zinc-800 text-accent focus:ring-0"
-                  />
-                </td>
-                <td class="px-4 py-3">
-                  <RouterLink
-                    v-if="arch.coserId"
-                    :to="`/cosers/${arch.coserId}`"
-                    class="font-medium text-white hover:text-accent"
-                  >
-                    {{ arch.coserName || `#${arch.coserId}` }}
-                  </RouterLink>
-                  <span v-else class="text-zinc-500">根目录</span>
-                </td>
-                <td class="px-4 py-3 text-zinc-400">{{ arch.batchLabel || '-' }}</td>
-                <td class="px-4 py-3 font-mono text-white">{{ arch.fileName }}</td>
-                <td class="px-4 py-3">
-                  <span
-                    class="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-amber-300"
-                  >
-                    {{ arch.detectedFormat }}
-                  </span>
-                </td>
-                <td class="px-4 py-3 font-mono text-zinc-300">
-                  {{ formatBytes(arch.totalSizeBytes) }}
-                </td>
-                <td class="px-4 py-3">
-                  <span
-                    v-if="isArchiveActive(arch.id)"
-                    class="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-medium text-amber-300"
-                  >
-                    <RefreshCw class="h-3 w-3 animate-spin" />
-                    第 {{ getActiveJob(arch.id)?.currentLayer ?? 1 }} 层解压中
-                  </span>
-                  <span
-                    v-else-if="isArchiveQueued(arch.id) || arch.status === 'QUEUED'"
-                    class="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] text-sky-300"
-                  >
-                    排队中
-                  </span>
-                  <span
-                    v-else-if="arch.status === 'NEED_PASSWORD'"
-                    class="rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-medium text-rose-300"
-                    :title="arch.errorMessage"
-                  >
-                    密码未命中
-                  </span>
-                  <span
-                    v-else-if="arch.status === 'FAILED'"
-                    class="rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] text-rose-300"
-                    :title="arch.errorMessage"
-                  >
-                    解压异常
-                  </span>
-                  <span
-                    v-else
-                    class="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] text-zinc-400"
-                  >
-                    待解压
-                  </span>
-                </td>
-                <td class="px-4 py-3 text-right">
-                  <button
-                    v-if="arch.status === 'NEED_PASSWORD'"
-                    type="button"
-                    class="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-300 transition hover:bg-amber-500 hover:text-zinc-950"
-                    @click="openPasswordPrompt(arch)"
-                  >
-                    <KeyRound class="h-3 w-3" />
-                    输密重试
-                  </button>
-                  <button
-                    v-else
-                    type="button"
-                    :disabled="isArchiveActive(arch.id) || isArchiveQueued(arch.id) || submittingExtract"
-                    class="inline-flex items-center gap-1 rounded-lg border border-canvas-border bg-canvas-elevated px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-accent hover:bg-accent hover:text-white disabled:opacity-40"
-                    @click="handleExtractSingle(arch)"
-                  >
-                    <Play class="h-3 w-3" />
-                    解压
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <ArchiveTreeExplorer
+        v-model:delete-source="deleteSourceAfterExtract"
+        :archives="archives"
+        :queue-status="queueStatus"
+        :submitting="submittingExtract"
+        :strip-top-coser-segment="false"
+        :show-coser-link="true"
+        @extract-ids="handleExtractByIds"
+        @extract-all="showConfirmExtractAllModal = true"
+        @prompt-password="openPasswordPrompt"
+      />
     </section>
 
     <!-- 面板 2：最近解压历史战报（源包删除后仍可溯源并一键进新套图看图） -->
