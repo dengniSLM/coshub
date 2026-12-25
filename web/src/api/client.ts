@@ -4,6 +4,7 @@ export interface HealthStatus {
   version: string
   env: string
   uptimeSec: number
+  dbConnected?: boolean
   mediaRoot: string
   mediaRootExists: boolean
   cacheRoot: string
