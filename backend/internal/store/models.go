@@ -112,11 +112,21 @@ type MediaItem struct {
 	CreatedAt       time.Time  `json:"createdAt"`
 }
 
-// AlbumDetail 聚合套图完整详情、子分组及自然排序后的全部媒体文件
+// AlbumDetail 聚合套图完整详情、自定义标签、子分组及自然排序后的全部媒体文件
 type AlbumDetail struct {
 	Album
+	Tags       []string       `json:"tags"`
 	Sections   []AlbumSection `json:"sections"`
 	MediaItems []MediaItem    `json:"mediaItems"`
+}
+
+// MediaWithContext 在单张媒体基础上附带所属套图与 Coser 溯源信息（用于精选墙与随机神图流）
+type MediaWithContext struct {
+	MediaItem
+	AlbumTitle string `json:"albumTitle"`
+	IssueCode  string `json:"issueCode"`
+	CoserID    int64  `json:"coserId"`
+	CoserName  string `json:"coserName"`
 }
 
 // ArchivePackage 表示未解压的归档压缩包记录
@@ -261,4 +271,32 @@ type AlbumFilter struct {
 type AlbumListResult struct {
 	Items []Album `json:"items"`
 	Total int     `json:"total"`
+}
+
+type FavoriteMediaFilter struct {
+	CoserID   *int64
+	MediaType string // "" | "image" | "video"
+	SortBy    string // "recent" | "random"
+	Limit     int
+	Offset    int
+}
+
+type FavoriteMediaListResult struct {
+	Items []MediaWithContext `json:"items"`
+	Total int                `json:"total"`
+}
+
+type PatchCoserInput struct {
+	Name          *string
+	Aliases       *[]string
+	Description   *string
+	AvatarMediaID *int64
+}
+
+type PatchAlbumInput struct {
+	ThemeTitle   *string
+	IssueCode    *string
+	CoserID      *int64
+	CoverMediaID *int64
+	Tags         *[]string
 }
