@@ -5,6 +5,9 @@ import (
 	"strconv"
 )
 
+// DefaultVersion 为应用默认语义版本号（可通过编译期 -ldflags -X 或环境变量 APP_VERSION 覆盖）
+var DefaultVersion = "0.2.0"
+
 // Config 保存服务运行期全部配置参数
 type Config struct {
 	Env          string
@@ -29,7 +32,7 @@ func Load() Config {
 		DatabaseURL:  getEnv("DATABASE_URL", ""),
 		ThumbWorkers: getEnvInt("THUMB_WORKERS", 4),
 		VAAPIDevice:  getEnv("VAAPI_DEVICE", "/dev/dri/renderD128"),
-		Version:      getEnv("APP_VERSION", "0.1.0"),
+		Version:      getEnv("APP_VERSION", DefaultVersion),
 	}
 }
 

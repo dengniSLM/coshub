@@ -36,9 +36,9 @@
 
 ---
 
-## 三、目录结构规划（独立 Git 仓库）
+## 三、目录结构与交付状态
 
-本目录后续将作为独立 Git 仓库维护全部文档、前后端源码与部署脚本：
+当前已完成 **Phase 1（MVP 核心看图与扫描链路）** 与 **Phase 2（`v0.2.0` 个性化体验、三级收藏精选墙、阅读进度记忆、随机探索与推广垃圾清理）**，生产实例运行于绿联 NAS 内网高位端口 `http://192.168.9.6:38095`：
 
 ```text
 coshub/
@@ -51,29 +51,27 @@ coshub/
 │   ├── 03-architecture-database-and-api.md          # 系统架构、PostgreSQL 表结构、API 与部署路线图
 │   ├── 04-phase1-implementation-plan.md             # 第一阶段（Phase 1 MVP）7 个子任务细化实施计划
 │   └── 05-phase2-implementation-plan.md             # 第二阶段（Phase 2 个性化体验）6 个子任务细化实施计划
-├── backend/                                         # [待建] Go 后端工程目录
-│   ├── cmd/coshub/main.go                           # 服务启动入口
+├── backend/                                         # Go 1.23 后端工程目录
+│   ├── cmd/coshub/main.go                           # 服务启动入口与内置 -healthcheck 探针
 │   ├── internal/
-│   │   ├── config/                                  # 环境变量与运行配置
+│   │   ├── config/                                  # 环境变量与运行配置（默认高位端口 38095）
 │   │   ├── scanner/                                 # 多目录启发式扫描器、魔数嗅探与自然排序
-│   │   ├── media/                                   # libvips 缩略图/预览图生成与 FFmpeg 视频管道
-│   │   ├── archive/                                 # 一期归档登记与二期双层密码解压任务队列
-│   │   ├── store/                                   # PostgreSQL 数据访问层与数据库迁移脚本
-│   │   └── api/                                     # REST API 路由与静态资源托管
+│   │   ├── media/                                   # libvips 双级 WebP 缓存与 FFmpeg 视频管道
+│   │   ├── store/                                   # PostgreSQL 数据访问层、三级收藏、阅读进度与迁移
+│   │   └── api/                                     # REST API 路由与静态资源 SPA 托管
 │   └── go.mod
-├── web/                                             # [待建] Vue 3 + TypeScript 前端工程目录
+├── web/                                             # Vue 3 + TypeScript 前端工程目录
 │   ├── public/                                      # PWA 图标与 manifest.webmanifest
 │   ├── src/
-│   │   ├── views/                                   # 首页探索、Coser馆、作品库、精选收藏、维护中心
-│   │   ├── components/reader/                       # 灯箱看图器、条漫滚动阅读器、视频播放器
-│   │   ├── stores/                                  # Pinia 状态管理
-│   │   └── api/                                     # 前端接口封装
+│   │   ├── views/                                   # 探索首页、Coser 馆、作品库、精选收藏中心、维护中心
+│   │   ├── components/reader/                       # 灯箱看图器（缩放/手势/视频连播）、条漫连续流阅读器
+│   │   └── api/                                     # 前端接口封装与类型定义
 │   └── package.json
-└── deploy/                                          # [待建] 容器构建与绿联 NAS 部署编排
-    ├── Dockerfile                                   # 多阶段构建（前端构建 + Go/vips/ffmpeg 运行镜像）
-    ├── docker-compose.yml                           # 绿联 NAS 生产编排配置
+└── deploy/                                          # 容器构建与绿联 NAS 部署编排
+    ├── Dockerfile                                   # 多阶段构建（前端构建 + Go/libvips/FFmpeg/7zz 运行镜像）
+    ├── docker-compose.yml                           # 绿联 NAS 生产编排（user 1000:10 + Intel VAAPI 核显直通）
     ├── .env.example                                 # 环境变量模板（不含真实密码）
-    └── scripts/                                     # 跨架构构建与一键推送部署脚本
+    └── scripts/deploy-nas.sh                        # 跨架构构建与一键流式推送部署脚本
 ```
 
 ---
@@ -83,3 +81,5 @@ coshub/
 1. **[01 - 产品功能与双端交互设计](./docs/01-product-and-ux.md)**：页面信息架构、阅读器双模式、三级收藏、浏览进度、随机探索与 PC/手机手势快捷键规范。
 2. **[02 - 多目录解析引擎与媒体管道设计](./docs/02-directory-parser-and-media-pipeline.md)**：针对真实目录样本的自适应解析算法、双级图片缓存策略、FFmpeg 核显转码及双层压缩包预留方案。
 3. **[03 - 系统架构、数据库表结构与部署路线图](./docs/03-architecture-database-and-api.md)**：整体架构拓扑、PostgreSQL 完整表设计、核心 API 定义、绿联 NAS 容器权限配置与四阶段实施计划。
+4. **[04 - 第一阶段（Phase 1 MVP）细化实施计划](./docs/04-phase1-implementation-plan.md)**：`P1-1` ~ `P1-7` 实施拆解记录。
+5. **[05 - 第二阶段（Phase 2 个性化体验与文件治理）细化实施计划](./docs/05-phase2-implementation-plan.md)**：`P2-1` ~ `P2-6` 实施拆解记录。
