@@ -4,8 +4,8 @@ import CosersView from '@/views/CosersView.vue'
 import CoserDetailView from '@/views/CoserDetailView.vue'
 import AlbumsView from '@/views/AlbumsView.vue'
 import AlbumDetailView from '@/views/AlbumDetailView.vue'
+import FavoritesView from '@/views/FavoritesView.vue'
 import LibraryView from '@/views/LibraryView.vue'
-import PlaceholderView from '@/views/PlaceholderView.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -42,11 +42,7 @@ const router = createRouter({
     {
       path: '/favorites',
       name: 'favorites',
-      component: PlaceholderView,
-      props: {
-        title: '精选与收藏',
-        subtitle: '三级收藏体系（收藏的 Coser、整套作品与单张精选神图瀑布流）将在 Phase 2 开启。',
-      },
+      component: FavoritesView,
     },
     {
       path: '/library',
