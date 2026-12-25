@@ -28,8 +28,14 @@ import {
 import AlbumCard from '@/components/AlbumCard.vue'
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
 import { formatBytes, mediaThumbUrl } from '@/utils/format'
+import { useUiSyncStore } from '@/stores/uiSync'
+
+defineOptions({
+  name: 'ExploreView',
+})
 
 const router = useRouter()
+const uiSyncStore = useUiSyncStore()
 const overview = ref<LibraryOverview | null>(null)
 const loading = ref(true)
 const scanStarting = ref(false)
@@ -50,6 +56,12 @@ async function loadOverview() {
   loading.value = true
   try {
     overview.value = await fetchExploreOverview()
+    if (overview.value.continueAlbums) {
+      uiSyncStore.clearFreshAlbumPatches(overview.value.continueAlbums)
+    }
+    if (overview.value.recentAlbums) {
+      uiSyncStore.clearFreshAlbumPatches(overview.value.recentAlbums)
+    }
   } finally {
     loading.value = false
   }

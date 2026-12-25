@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { X, Maximize2, Columns2, Film, Heart } from '@lucide/vue'
+import { ArrowLeft, Maximize2, Columns2, Film, Heart } from '@lucide/vue'
 import { toggleMediaFavorite, type MediaItem } from '@/api/client'
 import {
   formatBytes,
@@ -25,12 +25,14 @@ const emit = defineEmits<{
 const scrollContainer = ref<HTMLElement | null>(null)
 const activeIndex = ref(props.startIndex)
 const widthMode = ref<'comfortable' | 'wide' | 'full'>('comfortable')
+const showControls = ref(true)
 
 const mountedSet = reactive(new Set<number>())
 const playingVideoSet = reactive(new Set<number>())
 
 let visibilityObserver: IntersectionObserver | null = null
 let activeTrackObserver: IntersectionObserver | null = null
+let lockedBodyScrollY = 0
 
 const containerMaxWidthClass = computed(() => {
   switch (widthMode.value) {
@@ -87,6 +89,13 @@ function scrollToPage(idx: number, smooth = false) {
     const el = container.querySelector<HTMLElement>(`[data-webtoon-idx="${clamped}"]`)
     el?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' })
   })
+}
+
+function onReaderAreaClick(e: MouseEvent) {
+  if (e.target instanceof HTMLElement && e.target.closest('button, a, input, video')) {
+    return
+  }
+  showControls.value = !showControls.value
 }
 
 function setupObservers() {
@@ -148,6 +157,7 @@ function onKeyDown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  lockedBodyScrollY = window.scrollY
   document.body.style.overflow = 'hidden'
   window.addEventListener('keydown', onKeyDown)
   activateRangeAround(props.startIndex)
@@ -165,6 +175,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.body.style.overflow = ''
+  if (Math.abs(window.scrollY - lockedBodyScrollY) > 2) {
+    window.scrollTo(0, lockedBodyScrollY)
+  }
   window.removeEventListener('keydown', onKeyDown)
   visibilityObserver?.disconnect()
   activeTrackObserver?.disconnect()
@@ -172,29 +185,32 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="fixed inset-0 z-50 flex flex-col bg-zinc-950">
+  <div class="h-dvh-full fixed inset-x-0 top-0 z-50 flex flex-col bg-zinc-950">
+    <!-- 顶部悬浮控制栏：轻触画面可沉浸收起，适配顶部刘海/灵动岛安全区 -->
     <header
-      class="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-black/80 px-3 py-2.5 backdrop-blur-md sm:px-6"
+      v-show="showControls"
+      class="pt-safe-header absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 border-b border-white/10 bg-black/80 px-3 pb-2.5 backdrop-blur-md sm:px-6"
     >
-      <div class="flex min-w-0 items-center gap-3">
+      <div class="flex min-w-0 flex-1 items-center gap-2.5">
         <button
           type="button"
-          class="rounded-xl bg-white/10 p-2 text-zinc-200 transition hover:bg-white/20 hover:text-white"
-          title="返回网格页 (Esc)"
+          class="inline-flex shrink-0 items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-white/20 hover:text-white active:scale-95"
+          title="返回套图网格 (Esc)"
           @click="emit('close')"
         >
-          <X class="h-4 w-4" />
+          <ArrowLeft class="h-4 w-4" />
+          <span>返回</span>
         </button>
 
-        <div class="min-w-0">
+        <div class="min-w-0 flex-1">
           <div class="truncate text-xs font-medium text-white sm:text-sm">{{ albumTitle }}</div>
           <div class="font-mono text-[11px] text-zinc-400">
-            条漫阅读 · 第 <span class="text-white">{{ activeIndex + 1 }}</span> / {{ items.length }} 项
+            条漫 · 第 <span class="text-white">{{ activeIndex + 1 }}</span> / {{ items.length }} 项
           </div>
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex shrink-0 items-center gap-2">
         <button
           v-if="items[activeIndex]"
           type="button"
@@ -248,13 +264,25 @@ onBeforeUnmount(() => {
           @click="emit('switchToLightbox', activeIndex)"
         >
           <Columns2 class="h-3.5 w-3.5" />
-          <span>切至灯箱</span>
+          <span>灯箱</span>
         </button>
       </div>
     </header>
 
-    <div ref="scrollContainer" class="flex-1 overflow-y-auto scroll-smooth">
-      <div class="mx-auto w-full space-y-1.5 pb-24" :class="containerMaxWidthClass">
+    <!-- 纵向连续流滚动主体（轻触画面可沉浸隐藏顶底栏） -->
+    <div
+      ref="scrollContainer"
+      class="flex-1 overflow-y-auto scroll-smooth"
+      @click="onReaderAreaClick"
+    >
+      <div
+        class="mx-auto w-full space-y-1.5"
+        :class="containerMaxWidthClass"
+        style="
+          padding-top: calc(env(safe-area-inset-top, 0px) + 3.75rem);
+          padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 5.5rem);
+        "
+      >
         <div
           v-for="(item, idx) in items"
           :key="item.id"
@@ -270,14 +298,14 @@ onBeforeUnmount(() => {
               decoding="async"
               class="block h-full w-full object-contain"
             />
-            <div class="absolute right-2.5 top-2.5 flex items-center gap-1.5">
+            <div v-show="showControls" class="absolute right-2.5 top-2.5 flex items-center gap-1.5">
               <button
                 type="button"
                 class="rounded-lg p-1.5 backdrop-blur-md transition"
                 :class="
                   item.isFavorite
                     ? 'bg-rose-500 text-white'
-                    : 'bg-black/55 text-zinc-300 opacity-75 hover:bg-rose-500 hover:text-white'
+                    : 'bg-black/55 text-zinc-300 opacity-80 hover:bg-rose-500 hover:text-white'
                 "
                 title="精选此图"
                 @click.stop="handleToggleItemFav(item)"
@@ -287,9 +315,9 @@ onBeforeUnmount(() => {
 
               <button
                 type="button"
-                class="rounded-lg bg-black/55 px-2 py-1 text-[10px] text-zinc-300 opacity-75 backdrop-blur-md transition hover:bg-accent hover:text-white"
+                class="rounded-lg bg-black/55 px-2 py-1 text-[10px] text-zinc-300 opacity-80 backdrop-blur-md transition hover:bg-accent hover:text-white"
                 title="在灯箱中放大查看此图"
-                @click="emit('switchToLightbox', idx)"
+                @click.stop="emit('switchToLightbox', idx)"
               >
                 <span class="inline-flex items-center gap-1">
                   <Maximize2 class="h-3 w-3" />
@@ -314,7 +342,7 @@ onBeforeUnmount(() => {
                 v-else
                 type="button"
                 class="group relative flex w-full max-w-xl flex-col items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-black"
-                @click="playingVideoSet.add(idx)"
+                @click.stop="playingVideoSet.add(idx)"
               >
                 <img
                   v-if="mountedSet.has(idx)"
@@ -337,19 +365,31 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!-- 底部悬浮进度与单手退出栏：避开 iPhone 底部导航条与 Home Indicator -->
     <footer
-      v-if="items.length > 1"
-      class="z-20 flex items-center gap-3 border-t border-white/10 bg-black/80 px-4 py-2 backdrop-blur-md sm:px-8"
+      v-show="showControls"
+      class="pb-safe-reader absolute inset-x-0 bottom-0 z-20 flex items-center gap-3 border-t border-white/10 bg-black/85 px-4 pt-2.5 backdrop-blur-md sm:px-8"
     >
-      <span class="w-16 shrink-0 font-mono text-xs text-zinc-400">
+      <button
+        type="button"
+        class="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-white/20 active:scale-95 md:hidden"
+        @click="emit('close')"
+      >
+        <ArrowLeft class="h-3.5 w-3.5" />
+        <span>退出</span>
+      </button>
+
+      <span class="shrink-0 font-mono text-xs text-zinc-300">
         {{ activeIndex + 1 }} / {{ items.length }}
       </span>
+
       <input
+        v-if="items.length > 1"
         type="range"
         :min="0"
         :max="items.length - 1"
         :value="activeIndex"
-        class="h-1.5 flex-1 cursor-pointer accent-rose-500"
+        class="h-6 flex-1 cursor-pointer accent-rose-500"
         @input="scrollToPage(Number(($event.target as HTMLInputElement).value), false)"
       />
     </footer>

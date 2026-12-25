@@ -28,10 +28,17 @@ import {
 } from '@/api/client'
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
 import WebtoonReader from '@/components/reader/WebtoonReader.vue'
+import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
 import { formatBytes, formatDuration, mediaThumbUrl } from '@/utils/format'
+import { smartBack, useUiSyncStore } from '@/stores/uiSync'
+
+defineOptions({
+  name: 'AlbumDetailView',
+})
 
 const route = useRoute()
 const router = useRouter()
+const uiSyncStore = useUiSyncStore()
 
 const albumId = computed(() => Number(route.params.id))
 const album = ref<AlbumDetail | null>(null)
@@ -44,6 +51,9 @@ const denseGrid = ref(false)
 
 const readerMode = ref<'closed' | 'lightbox' | 'webtoon'>('closed')
 const readerStartIndex = ref(0)
+const lastViewedFilteredIdx = ref<number | null>(null)
+const highlightedGridIdx = ref<number | null>(null)
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
 
 // 编辑套图元数据弹窗状态
 const showEditModal = ref(false)
@@ -90,15 +100,37 @@ watch([selectedSectionId, mediaTypeFilter], () => {
   visibleLimit.value = BATCH_STEP
 })
 
+function syncMobileHeader() {
+  if (!album.value) {
+    uiSyncStore.setDetailHeader({
+      title: '套图加载中...',
+      subtitle: '',
+      fallbackPath: '/albums',
+    })
+    return
+  }
+  const subParts: string[] = []
+  if (album.value.coserName) subParts.push(album.value.coserName)
+  if (album.value.imageCount > 0) subParts.push(`${album.value.imageCount}P`)
+  if (album.value.videoCount > 0) subParts.push(`${album.value.videoCount}V`)
+  uiSyncStore.setDetailHeader({
+    title: album.value.themeTitle,
+    subtitle: subParts.join(' · '),
+    fallbackPath: album.value.coserId ? `/cosers/${album.value.coserId}` : '/albums',
+  })
+}
+
 async function loadAlbum() {
   if (!albumId.value) return
   loading.value = true
   errorMsg.value = ''
+  syncMobileHeader()
   try {
     album.value = await fetchAlbumDetail(albumId.value)
     selectedSectionId.value = 'all'
     mediaTypeFilter.value = 'all'
     visibleLimit.value = BATCH_STEP
+    syncMobileHeader()
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载套图失败'
   } finally {
@@ -123,8 +155,35 @@ function setupBottomObserver() {
 
 function openReader(mode: 'lightbox' | 'webtoon', indexInFiltered = 0) {
   if (filteredItems.value.length === 0) return
-  readerStartIndex.value = Math.max(0, Math.min(filteredItems.value.length - 1, indexInFiltered))
+  const clamped = Math.max(0, Math.min(filteredItems.value.length - 1, indexInFiltered))
+  readerStartIndex.value = clamped
+  lastViewedFilteredIdx.value = clamped
   readerMode.value = mode
+}
+
+function handleCloseReader() {
+  readerMode.value = 'closed'
+  const targetIdx = lastViewedFilteredIdx.value
+  if (targetIdx === null || targetIdx < 0) return
+
+  if (targetIdx >= visibleLimit.value) {
+    visibleLimit.value = Math.min(filteredItems.value.length, targetIdx + BATCH_STEP)
+  }
+
+  highlightedGridIdx.value = targetIdx
+  if (highlightTimer) clearTimeout(highlightTimer)
+  highlightTimer = setTimeout(() => {
+    highlightedGridIdx.value = null
+  }, 2200)
+
+  nextTick(() => {
+    const el = document.querySelector<HTMLElement>(`[data-grid-idx="${targetIdx}"]`)
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    if (rect.top < 76 || rect.bottom > window.innerHeight - 36) {
+      el.scrollIntoView({ block: 'center', behavior: 'auto' })
+    }
+  })
 }
 
 function continueFromLastProgress() {
@@ -155,7 +214,8 @@ function openFirstVideo() {
   }
 }
 
-function handleReaderPageChange(_filteredIdx: number, item: MediaItem) {
+function handleReaderPageChange(filteredIdx: number, item: MediaItem) {
+  lastViewedFilteredIdx.value = filteredIdx
   if (!album.value) return
   const globalIdx = album.value.mediaItems.findIndex((m) => m.id === item.id)
   if (globalIdx < 0) return
@@ -166,6 +226,11 @@ function handleReaderPageChange(_filteredIdx: number, item: MediaItem) {
   album.value.lastReadMediaId = item.id
   album.value.lastReadIndex = globalIdx
   album.value.readStatus = nextStatus
+  uiSyncStore.patchAlbumCache(album.value.id, {
+    lastReadMediaId: item.id,
+    lastReadIndex: globalIdx,
+    readStatus: nextStatus,
+  })
 
   if (progressTimer) clearTimeout(progressTimer)
   const aid = album.value.id
@@ -181,20 +246,29 @@ function handleReaderPageChange(_filteredIdx: number, item: MediaItem) {
 async function setManualReadStatus(status: 0 | 2) {
   if (!album.value) return
   const lastIdx = status === 2 ? Math.max(0, album.value.mediaItems.length - 1) : 0
+  const lastMediaId = status === 2 ? (album.value.mediaItems[lastIdx]?.id ?? null) : null
   await updateAlbumProgress(album.value.id, {
-    lastReadMediaId: status === 2 ? album.value.mediaItems[lastIdx]?.id : null,
+    lastReadMediaId: lastMediaId,
     lastReadIndex: lastIdx,
     readStatus: status,
   })
   album.value.readStatus = status
   album.value.lastReadIndex = lastIdx
   if (status === 0) album.value.lastReadMediaId = null
+  uiSyncStore.patchAlbumCache(album.value.id, {
+    readStatus: status,
+    lastReadIndex: lastIdx,
+    lastReadMediaId: lastMediaId,
+  })
 }
 
 async function handleToggleAlbumFav() {
   if (!album.value) return
   const res = await toggleAlbumFavorite(album.value.id)
   album.value.isFavorite = res.isFavorite
+  uiSyncStore.patchAlbumCache(album.value.id, {
+    isFavorite: res.isFavorite,
+  })
 }
 
 async function handleToggleGridMediaFav(item: MediaItem) {
@@ -223,6 +297,12 @@ async function submitEdit() {
       issueCode: editIssue.value.trim(),
       tags,
     })
+    uiSyncStore.patchAlbumCache(album.value.id, {
+      themeTitle: album.value.themeTitle,
+      issueCode: album.value.issueCode,
+      isManualOverride: album.value.isManualOverride,
+    })
+    syncMobileHeader()
     showEditModal.value = false
   } finally {
     savingEdit.value = false
@@ -232,7 +312,13 @@ async function submitEdit() {
 function handleCoverUpdated(mediaId: number) {
   if (album.value) {
     album.value.coverMediaId = mediaId
+    uiSyncStore.patchAlbumCache(album.value.id, { coverMediaId: mediaId })
   }
+}
+
+function handleBackClick() {
+  const fallback = album.value?.coserId ? `/cosers/${album.value.coserId}` : '/albums'
+  smartBack(router, fallback)
 }
 
 function switchToWebtoon(idx: number) {
@@ -257,16 +343,17 @@ onMounted(() => {
 onBeforeUnmount(() => {
   bottomObserver?.disconnect()
   if (progressTimer) clearTimeout(progressTimer)
+  if (highlightTimer) clearTimeout(highlightTimer)
 })
 </script>
 
 <template>
-  <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+  <div class="mx-auto max-w-7xl px-4 py-4 sm:px-6 sm:py-6 lg:px-8">
     <div class="flex items-center justify-between gap-2">
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-white"
-        @click="router.back()"
+        class="hidden items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-white md:inline-flex"
+        @click="handleBackClick"
       >
         <ArrowLeft class="h-4 w-4" />
         返回上一页
@@ -275,7 +362,7 @@ onBeforeUnmount(() => {
       <RouterLink
         v-if="album"
         :to="`/cosers/${album.coserId}`"
-        class="text-xs font-medium text-accent hover:underline"
+        class="ml-auto text-xs font-medium text-accent hover:underline"
       >
         查看 {{ album.coserName }} 的全部作品 →
       </RouterLink>
@@ -570,7 +657,13 @@ onBeforeUnmount(() => {
           <div
             v-for="(item, idx) in displayedGridItems"
             :key="item.id"
-            class="group relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-xl border border-canvas-border transition hover:border-accent/80 hover:shadow-lg"
+            :data-grid-idx="idx"
+            class="group relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-xl border transition hover:border-accent/80 hover:shadow-lg"
+            :class="
+              highlightedGridIdx === idx
+                ? 'border-accent ring-2 ring-accent ring-offset-2 ring-offset-canvas'
+                : 'border-canvas-border'
+            "
             :style="{ backgroundColor: item.dominantColor || '#18181d' }"
             @click="openReader('lightbox', idx)"
           >
@@ -588,14 +681,14 @@ onBeforeUnmount(() => {
               {{ idx + 1 }}
             </span>
 
-            <!-- 单张红心精选按钮（已收藏常驻显示，未收藏悬停出现） -->
+            <!-- 单张红心精选按钮（移动端半透明微显可直接点击，桌面端悬停浮现） -->
             <button
               type="button"
               class="absolute right-1.5 top-1.5 z-10 rounded-lg p-1.5 backdrop-blur-sm transition"
               :class="
                 item.isFavorite
                   ? 'bg-rose-500 text-white opacity-100'
-                  : 'bg-black/55 text-zinc-200 opacity-0 hover:bg-rose-500 hover:text-white group-hover:opacity-100'
+                  : 'bg-black/55 text-zinc-200 opacity-75 hover:bg-rose-500 hover:text-white sm:opacity-0 sm:group-hover:opacity-100'
               "
               title="精选此画面"
               @click.stop="handleToggleGridMediaFav(item)"
@@ -638,7 +731,7 @@ onBeforeUnmount(() => {
         :album-title="album.themeTitle"
         :album-id="album.id"
         :coser-id="album.coserId"
-        @close="readerMode = 'closed'"
+        @close="handleCloseReader"
         @switch-to-webtoon="switchToWebtoon"
         @page-change="handleReaderPageChange"
         @cover-updated="handleCoverUpdated"
@@ -650,7 +743,7 @@ onBeforeUnmount(() => {
         :items="filteredItems"
         :start-index="readerStartIndex"
         :album-title="album.themeTitle"
-        @close="readerMode = 'closed'"
+        @close="handleCloseReader"
         @switch-to-lightbox="switchToLightbox"
         @page-change="handleReaderPageChange"
       />
@@ -728,5 +821,14 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </template>
+
+    <!-- 移动端右下角单手拇指悬浮快捷胶囊（返回上一页 / 回到顶部） -->
+    <MobileFloatingNav
+      v-if="readerMode === 'closed'"
+      :show-back="true"
+      :has-bottom-tab="false"
+      :threshold="200"
+      :fallback-path="album?.coserId ? `/cosers/${album.coserId}` : '/albums'"
+    />
   </div>
 </template>

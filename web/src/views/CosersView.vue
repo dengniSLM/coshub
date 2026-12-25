@@ -3,6 +3,14 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Search, X, Heart } from '@lucide/vue'
 import { fetchCosers, type Coser } from '@/api/client'
 import CoserCard from '@/components/CoserCard.vue'
+import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
+import { useUiSyncStore } from '@/stores/uiSync'
+
+defineOptions({
+  name: 'CosersView',
+})
+
+const uiSyncStore = useUiSyncStore()
 
 const cosers = ref<Coser[]>([])
 const loading = ref(true)
@@ -29,6 +37,7 @@ async function loadCosers() {
       favoriteOnly: favoriteOnly.value,
     })
     cosers.value = res.items
+    uiSyncStore.clearFreshCoserPatches(res.items)
   } finally {
     loading.value = false
   }
@@ -131,5 +140,7 @@ onBeforeUnmount(() => {
     >
       <CoserCard v-for="item in cosers" :key="item.id" :coser="item" />
     </div>
+
+    <MobileFloatingNav :show-back="false" :has-bottom-tab="true" :threshold="480" />
   </div>
 </template>
