@@ -1,0 +1,264 @@
+package store
+
+import "time"
+
+// ThumbStatus 标识媒体缩略图生成状态
+const (
+	ThumbStatusPending int16 = 0
+	ThumbStatusReady   int16 = 1
+	ThumbStatusFailed  int16 = 2
+)
+
+// Coser 表示一位 Coser 或摄影机构实体
+type Coser struct {
+	ID               int64      `json:"id"`
+	DirName          string     `json:"dirName"`
+	CodePrefix       string     `json:"codePrefix"`
+	Name             string     `json:"name"`
+	Aliases          []string   `json:"aliases"`
+	Description      string     `json:"description"`
+	AvatarMediaID    *int64     `json:"avatarMediaId"`
+	IsFavorite       bool       `json:"isFavorite"`
+	FavoriteAt       *time.Time `json:"favoriteAt,omitempty"`
+	AlbumCount       int        `json:"albumCount"`
+	ImageCount       int        `json:"imageCount"`
+	VideoCount       int        `json:"videoCount"`
+	ArchiveCount     int        `json:"archiveCount"`
+	TotalSizeBytes   int64      `json:"totalSizeBytes"`
+	IsManualOverride bool       `json:"isManualOverride"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+}
+
+// Collection 表示 Coser 下的二级分类夹（如年份、子模特、合集包）
+type Collection struct {
+	ID        int64     `json:"id"`
+	CoserID   int64     `json:"coserId"`
+	Name      string    `json:"name"`
+	RelPath   string    `json:"relPath"`
+	SortOrder int       `json:"sortOrder"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// CoserDetail 聚合 Coser 详情与下属二级分类列表
+type CoserDetail struct {
+	Coser
+	Collections []Collection `json:"collections"`
+}
+
+// Album 表示一套作品写真/视频集
+type Album struct {
+	ID               int64      `json:"id"`
+	CoserID          int64      `json:"coserId"`
+	CoserName        string     `json:"coserName,omitempty"`
+	CollectionID     *int64     `json:"collectionId"`
+	CollectionName   string     `json:"collectionName,omitempty"`
+	RelPath          string     `json:"relPath"`
+	RawDirName       string     `json:"rawDirName"`
+	IssueCode        string     `json:"issueCode"`
+	ThemeTitle       string     `json:"themeTitle"`
+	DeclaredSpec     string     `json:"declaredSpec"`
+	CoverMediaID     *int64     `json:"coverMediaId"`
+	ImageCount       int        `json:"imageCount"`
+	VideoCount       int        `json:"videoCount"`
+	TotalSizeBytes   int64      `json:"totalSizeBytes"`
+	HasVideo         bool       `json:"hasVideo"`
+	IsFavorite       bool       `json:"isFavorite"`
+	FavoriteAt       *time.Time `json:"favoriteAt,omitempty"`
+	ReadStatus       int16      `json:"readStatus"`
+	LastReadMediaID  *int64     `json:"lastReadMediaId"`
+	LastReadIndex    int        `json:"lastReadIndex"`
+	LastReadAt       *time.Time `json:"lastReadAt,omitempty"`
+	DirMtime         *time.Time `json:"dirMtime,omitempty"`
+	IsManualOverride bool       `json:"isManualOverride"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+}
+
+// AlbumSection 表示套图内部子分组（如 正片、自拍、SP）
+type AlbumSection struct {
+	ID         int64  `json:"id"`
+	AlbumID    int64  `json:"albumId"`
+	Name       string `json:"name"`
+	RelPath    string `json:"relPath"`
+	SortOrder  int    `json:"sortOrder"`
+	MediaCount int    `json:"mediaCount"`
+}
+
+// MediaItem 表示单张图片或单个视频
+type MediaItem struct {
+	ID              int64      `json:"id"`
+	AlbumID         int64      `json:"albumId"`
+	SectionID       *int64     `json:"sectionId"`
+	RelPath         string     `json:"relPath"`
+	FileName        string     `json:"fileName"`
+	Ext             string     `json:"ext"`
+	MediaType       string     `json:"mediaType"` // "image" | "video"
+	SortKey         string     `json:"sortKey"`
+	FileSizeBytes   int64      `json:"fileSizeBytes"`
+	FileMtime       *time.Time `json:"fileMtime,omitempty"`
+	Width           int        `json:"width"`
+	Height          int        `json:"height"`
+	DominantColor   string     `json:"dominantColor"`
+	DurationSec     float64    `json:"durationSec"`
+	VideoCodec      string     `json:"videoCodec,omitempty"`
+	AudioCodec      string     `json:"audioCodec,omitempty"`
+	NeedsTranscode  bool       `json:"needsTranscode"`
+	LastPositionSec float64    `json:"lastPositionSec"`
+	ThumbStatus     int16      `json:"thumbStatus"`
+	ThumbRelPath    string     `json:"thumbRelPath,omitempty"`
+	IsFavorite      bool       `json:"isFavorite"`
+	FavoriteAt      *time.Time `json:"favoriteAt,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+}
+
+// AlbumDetail 聚合套图完整详情、子分组及自然排序后的全部媒体文件
+type AlbumDetail struct {
+	Album
+	Sections   []AlbumSection `json:"sections"`
+	MediaItems []MediaItem    `json:"mediaItems"`
+}
+
+// ArchivePackage 表示未解压的归档压缩包记录
+type ArchivePackage struct {
+	ID               int64      `json:"id"`
+	CoserID          *int64     `json:"coserId"`
+	CoserName        string     `json:"coserName,omitempty"`
+	BatchLabel       string     `json:"batchLabel"`
+	RelPath          string     `json:"relPath"`
+	FileName         string     `json:"fileName"`
+	VolumePaths      []string   `json:"volumePaths"`
+	DetectedFormat   string     `json:"detectedFormat"`
+	TotalSizeBytes   int64      `json:"totalSizeBytes"`
+	Status           string     `json:"status"`
+	ErrorMessage     string     `json:"errorMessage,omitempty"`
+	ExtractedAlbumID *int64     `json:"extractedAlbumId,omitempty"`
+	FileMtime        *time.Time `json:"fileMtime,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+}
+
+// JunkFile 表示扫描隔离出的推广广告冗余文件
+type JunkFile struct {
+	ID            int64     `json:"id"`
+	RelPath       string    `json:"relPath"`
+	FileName      string    `json:"fileName"`
+	FileSizeBytes int64     `json:"fileSizeBytes"`
+	MatchedRule   string    `json:"matchedRule"`
+	DiscoveredAt  time.Time `json:"discoveredAt"`
+}
+
+// LibraryOverview 聚合全库统计概览与最近新增作品
+type LibraryOverview struct {
+	CoserCount       int     `json:"coserCount"`
+	AlbumCount       int     `json:"albumCount"`
+	ImageCount       int     `json:"imageCount"`
+	VideoCount       int     `json:"videoCount"`
+	ArchiveCount     int     `json:"archiveCount"`
+	JunkCount        int     `json:"junkCount"`
+	TotalSizeBytes   int64   `json:"totalSizeBytes"`
+	ThumbReadyCount  int     `json:"thumbReadyCount"`
+	ThumbPendingCount int    `json:"thumbPendingCount"`
+	RecentAlbums     []Album `json:"recentAlbums"`
+}
+
+// Upsert 输入参数结构体
+
+type UpsertCoserInput struct {
+	DirName    string
+	CodePrefix string
+	Name       string
+	Aliases    []string
+}
+
+type UpsertCollectionInput struct {
+	CoserID   int64
+	Name      string
+	RelPath   string
+	SortOrder int
+}
+
+type UpsertAlbumInput struct {
+	CoserID      int64
+	CollectionID *int64
+	RelPath      string
+	RawDirName   string
+	IssueCode    string
+	ThemeTitle   string
+	DeclaredSpec string
+	DirMtime     time.Time
+}
+
+type UpsertSectionInput struct {
+	AlbumID   int64
+	Name      string
+	RelPath   string
+	SortOrder int
+}
+
+type UpsertMediaInput struct {
+	AlbumID       int64
+	SectionID     *int64
+	RelPath       string
+	FileName      string
+	Ext           string
+	MediaType     string
+	SortKey       string
+	FileSizeBytes int64
+	FileMtime     time.Time
+}
+
+type UpsertArchiveInput struct {
+	CoserID        *int64
+	BatchLabel     string
+	RelPath        string
+	FileName       string
+	VolumePaths    []string
+	DetectedFormat string
+	TotalSizeBytes int64
+	FileMtime      time.Time
+}
+
+type UpsertJunkInput struct {
+	RelPath       string
+	FileName      string
+	FileSizeBytes int64
+	MatchedRule   string
+}
+
+type MediaThumbUpdate struct {
+	MediaID        int64
+	Width          int
+	Height         int
+	DominantColor  string
+	DurationSec    float64
+	VideoCodec     string
+	AudioCodec     string
+	NeedsTranscode bool
+	ThumbRelPath   string
+	ThumbStatus    int16
+}
+
+// 查询筛选结构体
+
+type CoserFilter struct {
+	Query        string
+	FavoriteOnly bool
+	SortBy       string // "code" | "name" | "albums" | "images" | "size"
+}
+
+type AlbumFilter struct {
+	Query        string
+	CoserID      *int64
+	CollectionID *int64
+	HasVideo     *bool
+	FavoriteOnly bool
+	SortBy       string // "issue" | "recent" | "images" | "size"
+	Limit        int
+	Offset       int
+}
+
+type AlbumListResult struct {
+	Items []Album `json:"items"`
+	Total int     `json:"total"`
+}

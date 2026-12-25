@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dengniSLM/coshub/backend/internal/config"
+	"github.com/dengniSLM/coshub/backend/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 )
@@ -19,6 +20,7 @@ import (
 // Server 封装 HTTP 路由与依赖组件
 type Server struct {
 	cfg       config.Config
+	store     *store.Store
 	logger    *slog.Logger
 	startedAt time.Time
 }
@@ -30,6 +32,7 @@ type HealthResponse struct {
 	Version         string `json:"version"`
 	Env             string `json:"env"`
 	UptimeSec       int64  `json:"uptimeSec"`
+	DBConnected     bool   `json:"dbConnected"`
 	MediaRoot       string `json:"mediaRoot"`
 	MediaRootExists bool   `json:"mediaRootExists"`
 	CacheRoot       string `json:"cacheRoot"`
@@ -37,9 +40,10 @@ type HealthResponse struct {
 }
 
 // NewRouter 构建全局 Chi 路由器，挂载 API 与静态前端 SPA 处理器
-func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
+func NewRouter(cfg config.Config, st *store.Store, logger *slog.Logger) http.Handler {
 	srv := &Server{
 		cfg:       cfg,
+		store:     st,
 		logger:    logger,
 		startedAt: time.Now(),
 	}
@@ -73,13 +77,18 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 	return r
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleHealth(w http.ResponseWriter, req *http.Request) {
+	dbOK := false
+	if s.store != nil {
+		dbOK = s.store.Ping(req.Context()) == nil
+	}
 	resp := HealthResponse{
 		Status:          "ok",
 		Service:         "coshub",
 		Version:         s.cfg.Version,
 		Env:             s.cfg.Env,
 		UptimeSec:       int64(time.Since(s.startedAt).Seconds()),
+		DBConnected:     dbOK,
 		MediaRoot:       s.cfg.MediaRoot,
 		MediaRootExists: dirExists(s.cfg.MediaRoot),
 		CacheRoot:       s.cfg.CacheRoot,

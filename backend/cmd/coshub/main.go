@@ -13,6 +13,7 @@ import (
 
 	"github.com/dengniSLM/coshub/backend/internal/api"
 	"github.com/dengniSLM/coshub/backend/internal/config"
+	"github.com/dengniSLM/coshub/backend/internal/store"
 )
 
 func main() {
@@ -33,10 +34,26 @@ func main() {
 		}
 	}
 
+	var st *store.Store
+	if cfg.DatabaseURL != "" {
+		initCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		var err error
+		st, err = store.Open(initCtx, cfg.DatabaseURL)
+		cancel()
+		if err != nil {
+			logger.Error("初始化 PostgreSQL 存储层失败", "error", err)
+			os.Exit(1)
+		}
+		defer st.Close()
+		logger.Info("PostgreSQL 数据库连接与 Schema 自动迁移已完成")
+	} else {
+		logger.Warn("未配置 DATABASE_URL，服务以无数据库模式启动")
+	}
+
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           api.NewRouter(cfg, logger),
+		Handler:           api.NewRouter(cfg, st, logger),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

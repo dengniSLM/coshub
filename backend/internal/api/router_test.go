@@ -31,7 +31,7 @@ func TestHealthEndpoint(t *testing.T) {
 		Version:    "0.1.0-test",
 	}
 
-	router := NewRouter(cfg, newTestLogger())
+	router := NewRouter(cfg, nil, newTestLogger())
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -62,7 +62,7 @@ func TestUnknownAPIReturnsJSON404(t *testing.T) {
 		Env:        "production",
 		WebDistDir: distDir,
 	}
-	router := NewRouter(cfg, newTestLogger())
+	router := NewRouter(cfg, nil, newTestLogger())
 
 	for _, p := range []string{"/api/v1/does-not-exist", "/api/v2/foo"} {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
@@ -95,7 +95,7 @@ func TestSPAStaticAndHistoryFallback(t *testing.T) {
 		Env:        "production",
 		WebDistDir: distDir,
 	}
-	router := NewRouter(cfg, newTestLogger())
+	router := NewRouter(cfg, nil, newTestLogger())
 
 	// 1. 静态带指纹资源返回文件内容与 immutable 缓存头
 	assetReq := httptest.NewRequest(http.MethodGet, "/assets/main.1234.js", nil)
