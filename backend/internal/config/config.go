@@ -1,0 +1,53 @@
+package config
+
+import (
+	"os"
+	"strconv"
+)
+
+// Config 保存服务运行期全部配置参数
+type Config struct {
+	Env          string
+	Port         int
+	MediaRoot    string
+	CacheRoot    string
+	WebDistDir   string
+	DatabaseURL  string
+	ThumbWorkers int
+	VAAPIDevice  string
+	Version      string
+}
+
+// Load 从环境变量加载配置并提供安全的默认值
+func Load() Config {
+	return Config{
+		Env:          getEnv("ENV", "production"),
+		Port:         getEnvInt("PORT", 8095),
+		MediaRoot:    getEnv("MEDIA_ROOT", "/data/cosplay"),
+		CacheRoot:    getEnv("CACHE_ROOT", "/app/cache"),
+		WebDistDir:   getEnv("WEB_DIST_DIR", "/app/web/dist"),
+		DatabaseURL:  getEnv("DATABASE_URL", ""),
+		ThumbWorkers: getEnvInt("THUMB_WORKERS", 4),
+		VAAPIDevice:  getEnv("VAAPI_DEVICE", "/dev/dri/renderD128"),
+		Version:      getEnv("APP_VERSION", "0.1.0"),
+	}
+}
+
+func getEnv(key, fallback string) string {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		return val
+	}
+	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	val, ok := os.LookupEnv(key)
+	if !ok || val == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(val)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
+}
