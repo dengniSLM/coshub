@@ -158,18 +158,22 @@ type JunkFile struct {
 	DiscoveredAt  time.Time `json:"discoveredAt"`
 }
 
-// LibraryOverview 聚合全库统计概览与最近新增作品
+// LibraryOverview 聚合全库统计概览、继续浏览与最近新增作品
 type LibraryOverview struct {
-	CoserCount       int     `json:"coserCount"`
-	AlbumCount       int     `json:"albumCount"`
-	ImageCount       int     `json:"imageCount"`
-	VideoCount       int     `json:"videoCount"`
-	ArchiveCount     int     `json:"archiveCount"`
-	JunkCount        int     `json:"junkCount"`
-	TotalSizeBytes   int64   `json:"totalSizeBytes"`
-	ThumbReadyCount  int     `json:"thumbReadyCount"`
-	ThumbPendingCount int    `json:"thumbPendingCount"`
-	RecentAlbums     []Album `json:"recentAlbums"`
+	CoserCount         int     `json:"coserCount"`
+	AlbumCount         int     `json:"albumCount"`
+	ImageCount         int     `json:"imageCount"`
+	VideoCount         int     `json:"videoCount"`
+	ArchiveCount       int     `json:"archiveCount"`
+	JunkCount          int     `json:"junkCount"`
+	TotalSizeBytes     int64   `json:"totalSizeBytes"`
+	ThumbReadyCount    int     `json:"thumbReadyCount"`
+	ThumbPendingCount  int     `json:"thumbPendingCount"`
+	FavoriteCoserCount int     `json:"favoriteCoserCount"`
+	FavoriteAlbumCount int     `json:"favoriteAlbumCount"`
+	FavoriteMediaCount int     `json:"favoriteMediaCount"`
+	ContinueAlbums     []Album `json:"continueAlbums"`
+	RecentAlbums       []Album `json:"recentAlbums"`
 }
 
 // Upsert 输入参数结构体
@@ -262,8 +266,9 @@ type AlbumFilter struct {
 	CoserID      *int64
 	CollectionID *int64
 	HasVideo     *bool
+	ReadStatus   *int16
 	FavoriteOnly bool
-	SortBy       string // "issue" | "recent" | "images" | "size"
+	SortBy       string // "issue" | "issue_desc" | "recent" | "images" | "size" | "last_read" | "random"
 	Limit        int
 	Offset       int
 }
@@ -299,4 +304,16 @@ type PatchAlbumInput struct {
 	CoserID      *int64
 	CoverMediaID *int64
 	Tags         *[]string
+}
+
+type AlbumProgressInput struct {
+	LastReadMediaID *int64
+	LastReadIndex   int
+	ReadStatus      int16 // 0:未读, 1:阅读中, 2:已看完
+}
+
+type RandomAlbumFilter struct {
+	UnreadOnly bool
+	HasVideo   *bool
+	CoserID    *int64
 }

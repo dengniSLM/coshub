@@ -136,6 +136,12 @@ func (s *Server) handleListAlbums(w http.ResponseWriter, req *http.Request) {
 		hv := v == "true"
 		filter.HasVideo = &hv
 	}
+	if v := qv.Get("readStatus"); v != "" {
+		if rs, err := strconv.Atoi(v); err == nil && rs >= 0 && rs <= 2 {
+			rs16 := int16(rs)
+			filter.ReadStatus = &rs16
+		}
+	}
 
 	res, err := s.store.ListAlbums(req.Context(), filter)
 	if err != nil {

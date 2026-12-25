@@ -66,6 +66,8 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 
 		apiRouter.Get("/explore/overview", srv.handleExploreOverview)
 		apiRouter.Get("/explore/search", srv.handleGlobalSearch)
+		apiRouter.Get("/explore/random-album", srv.handleRandomAlbum)
+		apiRouter.Get("/explore/random-media", srv.handleRandomMedia)
 
 		apiRouter.Get("/cosers", srv.handleListCosers)
 		apiRouter.Get("/cosers/{id}", srv.handleGetCoserDetail)
@@ -76,12 +78,14 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Get("/albums/{id}", srv.handleGetAlbumDetail)
 		apiRouter.Patch("/albums/{id}", srv.handlePatchAlbum)
 		apiRouter.Post("/albums/{id}/favorite", srv.handleToggleAlbumFavorite)
+		apiRouter.Put("/albums/{id}/progress", srv.handleUpdateAlbumProgress)
 
 		apiRouter.Get("/media/{id}/thumb", srv.handleMediaThumb)
 		apiRouter.Get("/media/{id}/preview", srv.handleMediaPreview)
 		apiRouter.Get("/media/{id}/original", srv.handleMediaOriginal)
 		apiRouter.Get("/media/{id}/stream", srv.handleMediaStream)
 		apiRouter.Post("/media/{id}/favorite", srv.handleToggleMediaFavorite)
+		apiRouter.Put("/media/{id}/progress", srv.handleUpdateMediaProgress)
 
 		apiRouter.Get("/favorites/media", srv.handleListFavoriteMedia)
 
@@ -89,6 +93,7 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Get("/library/status", srv.handleLibraryStatus)
 		apiRouter.Get("/library/archives", srv.handleListArchives)
 		apiRouter.Get("/library/junk-files", srv.handleListJunkFiles)
+		apiRouter.Delete("/library/junk-files", srv.handleDeleteJunkFiles)
 
 		apiRouter.NotFound(func(w http.ResponseWriter, req *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{
