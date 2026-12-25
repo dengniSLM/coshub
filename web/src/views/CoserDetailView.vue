@@ -301,7 +301,7 @@ onBeforeUnmount(() => {
     <section v-if="activeTab === 'albums' && coser" class="mt-5">
       <div
         v-if="coser.collections.length > 0"
-        class="mb-4 flex items-center gap-2 overflow-x-auto pb-1"
+        class="smooth-x-scroll mb-4 flex items-center gap-2 overflow-x-auto pb-1"
       >
         <span class="inline-flex shrink-0 items-center gap-1 text-xs text-zinc-500">
           <FolderKanban class="h-3.5 w-3.5" />

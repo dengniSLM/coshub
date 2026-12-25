@@ -8,6 +8,7 @@
     background-color: #09090b;
     color: #f4f4f5;
     overscroll-behavior-y: none;
+    overscroll-behavior-x: none;
   }
 
   ::-webkit-scrollbar {
@@ -31,4 +32,16 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 横向胶囊栏与缩略图胶片条丝滑滚动辅助类 */
+.smooth-x-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+}
+
+.smooth-x-scroll::-webkit-scrollbar {
+  display: none;
 }

@@ -129,7 +129,7 @@ onMounted(() => {
     </div>
 
     <!-- 三级收藏切换 Tab -->
-    <div class="mt-6 flex items-center gap-2 overflow-x-auto border-b border-canvas-border">
+    <div class="smooth-x-scroll mt-6 flex items-center gap-2 overflow-x-auto border-b border-canvas-border">
       <button
         type="button"
         class="inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition"
