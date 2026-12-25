@@ -60,9 +60,10 @@ export interface Album {
   totalSizeBytes: number
   hasVideo: boolean
   isFavorite: boolean
-  readStatus: number
+  readStatus: number // 0:未读, 1:阅读中, 2:已看完
   lastReadMediaId: number | null
   lastReadIndex: number
+  lastReadAt?: string
   isManualOverride: boolean
   createdAt: string
   updatedAt: string
@@ -97,9 +98,22 @@ export interface MediaItem {
   lastPositionSec: number
   thumbStatus: number
   isFavorite: boolean
+  // 跨套图溯源字段（在精选墙与随机神图流中存在）
+  albumTitle?: string
+  issueCode?: string
+  coserId?: number
+  coserName?: string
+}
+
+export interface MediaWithContext extends MediaItem {
+  albumTitle: string
+  issueCode: string
+  coserId: number
+  coserName: string
 }
 
 export interface AlbumDetail extends Album {
+  tags: string[]
   sections: AlbumSection[]
   mediaItems: MediaItem[]
 }
@@ -138,6 +152,10 @@ export interface LibraryOverview {
   totalSizeBytes: number
   thumbReadyCount: number
   thumbPendingCount: number
+  favoriteCoserCount: number
+  favoriteAlbumCount: number
+  favoriteMediaCount: number
+  continueAlbums: Album[]
   recentAlbums: Album[]
 }
 
@@ -174,6 +192,17 @@ export interface AlbumListResponse {
   total: number
 }
 
+export interface FavoriteMediaListResponse {
+  items: MediaWithContext[]
+  total: number
+}
+
+export interface JunkCleanupResponse {
+  deletedCount: number
+  freedBytes: number
+  skippedErrors: string[] | null
+}
+
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
   if (!res.ok) {
@@ -202,6 +231,34 @@ export function fetchGlobalSearch(query: string): Promise<GlobalSearchResponse> 
   return requestJSON<GlobalSearchResponse>(`/api/v1/explore/search?${sp.toString()}`)
 }
 
+export function fetchRandomAlbum(params?: {
+  unreadOnly?: boolean
+  hasVideo?: boolean | null
+  coserId?: number
+}): Promise<Album> {
+  const sp = new URLSearchParams()
+  if (params?.unreadOnly) sp.set('unreadOnly', 'true')
+  if (params?.hasVideo !== undefined && params?.hasVideo !== null) {
+    sp.set('hasVideo', params.hasVideo ? 'true' : 'false')
+  }
+  if (params?.coserId) sp.set('coserId', String(params.coserId))
+  const qs = sp.toString()
+  return requestJSON<Album>(`/api/v1/explore/random-album${qs ? `?${qs}` : ''}`)
+}
+
+export function fetchRandomMedia(params?: {
+  limit?: number
+  mediaType?: 'image' | 'video' | ''
+}): Promise<{ items: MediaWithContext[]; total: number }> {
+  const sp = new URLSearchParams()
+  if (params?.limit) sp.set('limit', String(params.limit))
+  if (params?.mediaType) sp.set('mediaType', params.mediaType)
+  const qs = sp.toString()
+  return requestJSON<{ items: MediaWithContext[]; total: number }>(
+    `/api/v1/explore/random-media${qs ? `?${qs}` : ''}`,
+  )
+}
+
 export function fetchCosers(params?: {
   q?: string
   sort?: string
@@ -219,11 +276,39 @@ export function fetchCoserDetail(id: number): Promise<CoserDetail> {
   return requestJSON<CoserDetail>(`/api/v1/cosers/${id}`)
 }
 
+export function toggleCoserFavorite(
+  id: number,
+  favorite?: boolean,
+): Promise<{ id: number; isFavorite: boolean }> {
+  return requestJSON<{ id: number; isFavorite: boolean }>(`/api/v1/cosers/${id}/favorite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: favorite !== undefined ? JSON.stringify({ favorite }) : undefined,
+  })
+}
+
+export function patchCoser(
+  id: number,
+  body: {
+    name?: string
+    aliases?: string[]
+    description?: string
+    avatarMediaId?: number
+  },
+): Promise<CoserDetail> {
+  return requestJSON<CoserDetail>(`/api/v1/cosers/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
 export function fetchAlbums(params?: {
   q?: string
   coserId?: number
   collectionId?: number
   hasVideo?: boolean | null
+  readStatus?: number | null
   favoriteOnly?: boolean
   sort?: string
   limit?: number
@@ -236,6 +321,9 @@ export function fetchAlbums(params?: {
   if (params?.hasVideo !== undefined && params?.hasVideo !== null) {
     sp.set('hasVideo', params.hasVideo ? 'true' : 'false')
   }
+  if (params?.readStatus !== undefined && params?.readStatus !== null) {
+    sp.set('readStatus', String(params.readStatus))
+  }
   if (params?.favoriteOnly) sp.set('favoriteOnly', 'true')
   if (params?.sort) sp.set('sort', params.sort)
   if (params?.limit) sp.set('limit', String(params.limit))
@@ -246,6 +334,88 @@ export function fetchAlbums(params?: {
 
 export function fetchAlbumDetail(id: number): Promise<AlbumDetail> {
   return requestJSON<AlbumDetail>(`/api/v1/albums/${id}`)
+}
+
+export function toggleAlbumFavorite(
+  id: number,
+  favorite?: boolean,
+): Promise<{ id: number; isFavorite: boolean }> {
+  return requestJSON<{ id: number; isFavorite: boolean }>(`/api/v1/albums/${id}/favorite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: favorite !== undefined ? JSON.stringify({ favorite }) : undefined,
+  })
+}
+
+export function patchAlbum(
+  id: number,
+  body: {
+    themeTitle?: string
+    issueCode?: string
+    coserId?: number
+    coverMediaId?: number
+    tags?: string[]
+  },
+): Promise<AlbumDetail> {
+  return requestJSON<AlbumDetail>(`/api/v1/albums/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function updateAlbumProgress(
+  id: number,
+  body: {
+    lastReadMediaId?: number | null
+    lastReadIndex: number
+    readStatus: number
+  },
+): Promise<{ ok: boolean }> {
+  return requestJSON<{ ok: boolean }>(`/api/v1/albums/${id}/progress`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function toggleMediaFavorite(
+  id: number,
+  favorite?: boolean,
+): Promise<{ id: number; isFavorite: boolean }> {
+  return requestJSON<{ id: number; isFavorite: boolean }>(`/api/v1/media/${id}/favorite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: favorite !== undefined ? JSON.stringify({ favorite }) : undefined,
+  })
+}
+
+export function updateMediaProgress(
+  id: number,
+  lastPositionSec: number,
+): Promise<{ ok: boolean }> {
+  return requestJSON<{ ok: boolean }>(`/api/v1/media/${id}/progress`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lastPositionSec }),
+  })
+}
+
+export function fetchFavoriteMedia(params?: {
+  coserId?: number
+  mediaType?: 'image' | 'video' | ''
+  sort?: 'recent' | 'random'
+  limit?: number
+  offset?: number
+}): Promise<FavoriteMediaListResponse> {
+  const sp = new URLSearchParams()
+  if (params?.coserId) sp.set('coserId', String(params.coserId))
+  if (params?.mediaType) sp.set('mediaType', params.mediaType)
+  if (params?.sort) sp.set('sort', params.sort)
+  if (params?.limit) sp.set('limit', String(params.limit))
+  if (params?.offset) sp.set('offset', String(params.offset))
+  const qs = sp.toString()
+  return requestJSON<FavoriteMediaListResponse>(`/api/v1/favorites/media${qs ? `?${qs}` : ''}`)
 }
 
 export function triggerLibraryScan(
@@ -271,4 +441,15 @@ export function fetchArchives(
 
 export function fetchJunkFiles(): Promise<{ items: JunkFile[]; total: number }> {
   return requestJSON<{ items: JunkFile[]; total: number }>('/api/v1/library/junk-files')
+}
+
+export function deleteJunkFiles(body: {
+  ids?: number[]
+  all?: boolean
+}): Promise<JunkCleanupResponse> {
+  return requestJSON<JunkCleanupResponse>('/api/v1/library/junk-files', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }

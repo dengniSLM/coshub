@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import {
   X,
   ChevronLeft,
@@ -13,8 +14,18 @@ import {
   Pause,
   Sparkles,
   RefreshCw,
+  Heart,
+  ImagePlus,
+  UserCheck,
+  ExternalLink,
 } from '@lucide/vue'
-import type { MediaItem } from '@/api/client'
+import {
+  patchAlbum,
+  patchCoser,
+  toggleMediaFavorite,
+  updateMediaProgress,
+  type MediaItem,
+} from '@/api/client'
 import {
   formatBytes,
   formatDuration,
@@ -24,15 +35,26 @@ import {
   mediaThumbUrl,
 } from '@/utils/format'
 
-const props = defineProps<{
-  items: MediaItem[]
-  startIndex: number
-  albumTitle: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    items: MediaItem[]
+    startIndex: number
+    albumTitle: string
+    albumId?: number
+    coserId?: number
+    allowSwitchWebtoon?: boolean
+  }>(),
+  {
+    allowSwitchWebtoon: true,
+  },
+)
 
 const emit = defineEmits<{
   close: []
   switchToWebtoon: [index: number]
+  pageChange: [index: number, item: MediaItem]
+  coverUpdated: [mediaId: number]
+  avatarUpdated: [mediaId: number]
 }>()
 
 const currentIndex = ref(props.startIndex)
@@ -44,12 +66,15 @@ const translateY = ref(0)
 const showControls = ref(true)
 const showFilmstrip = ref(true)
 const slideshowPlaying = ref(false)
+const toastMessage = ref('')
+let toastTimer: ReturnType<typeof setTimeout> | null = null
 
 // 视频播放回退转码与连播状态
 const forceTranscode = ref(false)
 const autoPlayNextVideo = ref(true)
 const playbackRate = ref(1)
 const videoEl = ref<HTMLVideoElement | null>(null)
+let lastSavedVideoSec = 0
 
 // 鼠标拖拽与触屏手势状态
 const isDragging = ref(false)
@@ -69,6 +94,9 @@ const filmstripRef = ref<HTMLElement | null>(null)
 
 const currentItem = computed(() => props.items[currentIndex.value] ?? null)
 
+const effectiveAlbumId = computed(() => props.albumId || currentItem.value?.albumId || 0)
+const effectiveCoserId = computed(() => props.coserId || currentItem.value?.coserId || 0)
+
 const currentImageSrc = computed(() => {
   const item = currentItem.value
   if (!item || item.mediaType !== 'image') return ''
@@ -81,6 +109,14 @@ const currentVideoSrc = computed(() => {
   return mediaStreamUrl(item.id, forceTranscode.value)
 })
 
+function showToast(msg: string) {
+  toastMessage.value = msg
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toastMessage.value = ''
+  }, 2200)
+}
+
 function resetTransform() {
   scale.value = 1
   translateX.value = 0
@@ -91,6 +127,7 @@ function goTo(idx: number) {
   if (props.items.length === 0) return
   const clamped = Math.max(0, Math.min(props.items.length - 1, idx))
   if (clamped === currentIndex.value) return
+  flushCurrentVideoProgress()
   currentIndex.value = clamped
 }
 
@@ -132,13 +169,44 @@ watch(currentIndex, (idx) => {
   useOriginal.value = false
   forceTranscode.value = false
   imgLoading.value = true
+  lastSavedVideoSec = 0
   preloadNeighbors(idx)
   scrollFilmstripToActive()
+  const item = props.items[idx]
+  if (item) {
+    emit('pageChange', idx, item)
+  }
 })
 
 watch(useOriginal, () => {
   imgLoading.value = true
 })
+
+async function handleToggleFavorite() {
+  const item = currentItem.value
+  if (!item) return
+  const res = await toggleMediaFavorite(item.id)
+  item.isFavorite = res.isFavorite
+  showToast(res.isFavorite ? '已加入单张精选墙' : '已从精选墙移除')
+}
+
+async function handleSetAlbumCover() {
+  const item = currentItem.value
+  const aid = effectiveAlbumId.value
+  if (!item || !aid) return
+  await patchAlbum(aid, { coverMediaId: item.id })
+  emit('coverUpdated', item.id)
+  showToast('已设为当前套图封面')
+}
+
+async function handleSetCoserAvatar() {
+  const item = currentItem.value
+  const cid = effectiveCoserId.value
+  if (!item || !cid) return
+  await patchCoser(cid, { avatarMediaId: item.id })
+  emit('avatarUpdated', item.id)
+  showToast('已设为 Coser 头像')
+}
 
 function zoomBy(delta: number) {
   const nextScale = Math.min(5, Math.max(1, Number((scale.value + delta).toFixed(2))))
@@ -184,9 +252,7 @@ function onMouseUp() {
 }
 
 function getTouchDist(t1: Touch, t2: Touch): number {
-  const dx = t1.clientX - t2.clientX
-  const dy = t1.clientY - t2.clientY
-  return Math.hypot(dx, dy)
+  return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY)
 }
 
 function onTouchStart(e: TouchEvent) {
@@ -202,7 +268,6 @@ function onTouchStart(e: TouchEvent) {
     startTransX = translateX.value
     startTransY = translateY.value
 
-    // 检测移动端双击缩放
     const now = Date.now()
     if (now - lastTapAt < 260 && currentItem.value?.mediaType === 'image') {
       toggleDoubleZoom()
@@ -270,6 +335,38 @@ function stopSlideshow() {
   }
 }
 
+function onVideoLoadedMetadata() {
+  applyPlaybackRate(playbackRate.value)
+  const item = currentItem.value
+  const el = videoEl.value
+  if (!item || !el) return
+  if (item.lastPositionSec > 2 && (!el.duration || item.lastPositionSec < el.duration - 3)) {
+    el.currentTime = item.lastPositionSec
+    showToast(`已从上次进度 ${formatDuration(item.lastPositionSec)} 继续播放`)
+  }
+}
+
+function onVideoTimeUpdate() {
+  const item = currentItem.value
+  const el = videoEl.value
+  if (!item || !el) return
+  if (Math.abs(el.currentTime - lastSavedVideoSec) >= 5) {
+    lastSavedVideoSec = el.currentTime
+    item.lastPositionSec = el.currentTime
+    updateMediaProgress(item.id, el.currentTime).catch(() => {})
+  }
+}
+
+function flushCurrentVideoProgress() {
+  const item = currentItem.value
+  const el = videoEl.value
+  if (!item || item.mediaType !== 'video' || !el) return
+  if (el.currentTime > 1) {
+    item.lastPositionSec = el.currentTime
+    updateMediaProgress(item.id, el.currentTime).catch(() => {})
+  }
+}
+
 function handleVideoError() {
   if (!forceTranscode.value) {
     forceTranscode.value = true
@@ -277,6 +374,11 @@ function handleVideoError() {
 }
 
 function handleVideoEnded() {
+  const item = currentItem.value
+  if (item) {
+    item.lastPositionSec = 0
+    updateMediaProgress(item.id, 0).catch(() => {})
+  }
   if (!autoPlayNextVideo.value) return
   for (let i = currentIndex.value + 1; i < props.items.length; i++) {
     if (props.items[i].mediaType === 'video') {
@@ -308,6 +410,12 @@ function onKeyDown(e: KeyboardEvent) {
     case 'D':
       if (currentItem.value?.mediaType === 'image') next()
       break
+    case 's':
+    case 'S':
+    case 'f':
+    case 'F':
+      handleToggleFavorite()
+      break
     case 'o':
     case 'O':
       if (currentItem.value?.mediaType === 'image') {
@@ -316,7 +424,9 @@ function onKeyDown(e: KeyboardEvent) {
       break
     case 'm':
     case 'M':
-      emit('switchToWebtoon', currentIndex.value)
+      if (props.allowSwitchWebtoon) {
+        emit('switchToWebtoon', currentIndex.value)
+      }
       break
     case ' ':
       if (currentItem.value?.mediaType === 'image') {
@@ -333,13 +443,19 @@ onMounted(() => {
   window.addEventListener('mouseup', onMouseUp)
   preloadNeighbors(currentIndex.value)
   scrollFilmstripToActive()
+  const initItem = currentItem.value
+  if (initItem) {
+    emit('pageChange', currentIndex.value, initItem)
+  }
 })
 
 onBeforeUnmount(() => {
+  flushCurrentVideoProgress()
   document.body.style.overflow = ''
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('mouseup', onMouseUp)
   stopSlideshow()
+  if (toastTimer) clearTimeout(toastTimer)
 })
 </script>
 
@@ -348,6 +464,14 @@ onBeforeUnmount(() => {
     class="fixed inset-0 z-50 flex select-none flex-col bg-black/95 backdrop-blur-sm"
     @mousemove="onMouseMove"
   >
+    <!-- 顶部浮动反馈 Toast -->
+    <div
+      v-if="toastMessage"
+      class="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-zinc-900/95 px-4 py-1.5 text-xs font-medium text-white shadow-xl backdrop-blur-md"
+    >
+      {{ toastMessage }}
+    </div>
+
     <!-- 顶部悬浮控制栏 -->
     <header
       v-show="showControls"
@@ -364,12 +488,26 @@ onBeforeUnmount(() => {
         </button>
 
         <div class="min-w-0">
-          <div class="truncate text-xs font-medium text-zinc-200 sm:text-sm">
-            {{ albumTitle }}
+          <div class="flex items-center gap-2">
+            <span class="truncate text-xs font-medium text-zinc-200 sm:text-sm">
+              {{ currentItem?.albumTitle || albumTitle }}
+            </span>
+            <RouterLink
+              v-if="!allowSwitchWebtoon && currentItem?.albumId"
+              :to="`/albums/${currentItem.albumId}`"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md bg-accent/20 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent hover:text-white"
+              @click="emit('close')"
+            >
+              看原套图
+              <ExternalLink class="h-3 w-3" />
+            </RouterLink>
           </div>
           <div v-if="currentItem" class="flex items-center gap-2 text-[11px] text-zinc-400">
             <span class="font-mono text-white">
               {{ currentIndex + 1 }} / {{ items.length }}
+            </span>
+            <span v-if="currentItem.coserName" class="text-zinc-300">
+              · {{ currentItem.coserName }}
             </span>
             <span class="truncate">{{ currentItem.fileName }}</span>
             <span v-if="currentItem.width && currentItem.height" class="hidden sm:inline">
@@ -381,18 +519,58 @@ onBeforeUnmount(() => {
 
       <!-- 右侧工具按钮组 -->
       <div v-if="currentItem" class="flex items-center gap-1.5 sm:gap-2">
-        <!-- 切换条漫模式按钮（无缝携带当前页码） -->
+        <!-- 单张红心收藏按钮 -->
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-accent hover:border-accent"
+          class="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
+          :class="
+            currentItem.isFavorite
+              ? 'border-rose-500 bg-rose-500/20 text-rose-300'
+              : 'border-white/15 bg-white/10 text-zinc-200 hover:bg-white/20'
+          "
+          title="收藏/取消收藏当前单图或视频 (S / F)"
+          @click="handleToggleFavorite"
+        >
+          <Heart class="h-3.5 w-3.5" :class="{ 'fill-current text-rose-400': currentItem.isFavorite }" />
+          <span class="hidden sm:inline">{{ currentItem.isFavorite ? '已精选' : '精选' }}</span>
+        </button>
+
+        <!-- 设为封面 / 设为头像快捷按钮 -->
+        <button
+          v-if="effectiveAlbumId"
+          type="button"
+          class="hidden items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/15 hover:text-white md:inline-flex"
+          title="将当前画面设为套图封面"
+          @click="handleSetAlbumCover"
+        >
+          <ImagePlus class="h-3.5 w-3.5" />
+          <span>设封面</span>
+        </button>
+
+        <button
+          v-if="effectiveCoserId"
+          type="button"
+          class="hidden items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/15 hover:text-white lg:inline-flex"
+          title="将当前画面设为 Coser 头像"
+          @click="handleSetCoserAvatar"
+        >
+          <UserCheck class="h-3.5 w-3.5" />
+          <span>设头像</span>
+        </button>
+
+        <!-- 切换条漫模式按钮 -->
+        <button
+          v-if="allowSwitchWebtoon"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-100 transition hover:border-accent hover:bg-accent"
           title="切换至条漫连续下拉模式 (M)"
           @click="emit('switchToWebtoon', currentIndex)"
         >
           <ScrollText class="h-3.5 w-3.5" />
-          <span class="hidden sm:inline">条漫模式</span>
+          <span class="hidden sm:inline">条漫</span>
         </button>
 
-        <!-- 图片专属工具：原图切换、缩放、幻灯片 -->
+        <!-- 图片专属工具 -->
         <template v-if="currentItem.mediaType === 'image'">
           <button
             type="button"
@@ -406,7 +584,7 @@ onBeforeUnmount(() => {
             @click="useOriginal = !useOriginal"
           >
             <Sparkles class="h-3.5 w-3.5" />
-            <span>{{ useOriginal ? `原图 (${formatBytes(currentItem.fileSizeBytes)})` : 'HD 预览' }}</span>
+            <span>{{ useOriginal ? `原图 (${formatBytes(currentItem.fileSizeBytes)})` : 'HD' }}</span>
           </button>
 
           <button
@@ -451,7 +629,7 @@ onBeforeUnmount(() => {
           </button>
         </template>
 
-        <!-- 视频专属工具：倍速与转码兜底切换 -->
+        <!-- 视频专属工具 -->
         <template v-else>
           <select
             :value="playbackRate"
@@ -476,7 +654,7 @@ onBeforeUnmount(() => {
             title="兼容转码模式"
             @click="forceTranscode = !forceTranscode"
           >
-            {{ forceTranscode ? 'FFmpeg 转码中' : '原码直出' }}
+            {{ forceTranscode ? 'FFmpeg 转码' : '原码直出' }}
           </button>
         </template>
 
@@ -500,7 +678,6 @@ onBeforeUnmount(() => {
       @touchmove="onTouchMove"
       @touchend="onTouchEnd"
     >
-      <!-- PC 左右翻页热区按钮 -->
       <button
         v-if="currentIndex > 0"
         type="button"
@@ -519,7 +696,6 @@ onBeforeUnmount(() => {
         <ChevronRight class="h-6 w-6" />
       </button>
 
-      <!-- 图片渲染 -->
       <template v-if="currentItem && currentItem.mediaType === 'image'">
         <div
           v-if="imgLoading"
@@ -548,7 +724,6 @@ onBeforeUnmount(() => {
         />
       </template>
 
-      <!-- 视频播放器渲染 -->
       <template v-else-if="currentItem && currentItem.mediaType === 'video'">
         <div class="flex h-full w-full max-w-5xl flex-col items-center justify-center px-2 py-4">
           <video
@@ -560,11 +735,13 @@ onBeforeUnmount(() => {
             autoplay
             playsinline
             class="max-h-[76vh] w-full rounded-xl bg-black shadow-2xl"
-            @loadedmetadata="applyPlaybackRate(playbackRate)"
+            @loadedmetadata="onVideoLoadedMetadata"
+            @timeupdate="onVideoTimeUpdate"
+            @pause="flushCurrentVideoProgress"
             @error="handleVideoError"
             @ended="handleVideoEnded"
           />
-          <div class="mt-2.5 flex items-center gap-4 text-xs text-zinc-400">
+          <div class="mt-2.5 flex flex-wrap items-center justify-center gap-4 text-xs text-zinc-400">
             <span>{{ currentItem.fileName }}</span>
             <span>{{ formatBytes(currentItem.fileSizeBytes) }}</span>
             <label class="inline-flex cursor-pointer items-center gap-1.5 text-zinc-300">
@@ -580,15 +757,37 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
+    <!-- 移动端设封面/头像快捷底条（仅小屏显示） -->
+    <div
+      v-if="showControls && currentItem && (effectiveAlbumId || effectiveCoserId)"
+      class="z-20 flex items-center justify-center gap-3 border-t border-white/10 bg-black/80 px-3 py-1.5 text-[11px] text-zinc-300 md:hidden"
+    >
+      <button
+        v-if="effectiveAlbumId"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1"
+        @click="handleSetAlbumCover"
+      >
+        <ImagePlus class="h-3 w-3" />
+        设为套图封面
+      </button>
+      <button
+        v-if="effectiveCoserId"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1"
+        @click="handleSetCoserAvatar"
+      >
+        <UserCheck class="h-3 w-3" />
+        设为 Coser 头像
+      </button>
+    </div>
+
     <!-- 底部缩略图胶片条 -->
     <footer
       v-show="showControls && showFilmstrip && items.length > 1"
       class="z-20 border-t border-white/10 bg-black/80 px-3 py-2 backdrop-blur-md"
     >
-      <div
-        ref="filmstripRef"
-        class="flex items-center gap-2 overflow-x-auto py-1"
-      >
+      <div ref="filmstripRef" class="flex items-center gap-2 overflow-x-auto py-1">
         <button
           v-for="(item, idx) in items"
           :key="item.id"
@@ -607,6 +806,10 @@ onBeforeUnmount(() => {
             :alt="item.fileName"
             loading="lazy"
             class="h-full w-full object-cover"
+          />
+          <Heart
+            v-if="item.isFavorite"
+            class="absolute right-0.5 top-0.5 h-3 w-3 fill-rose-500 text-rose-500"
           />
           <span
             v-if="item.mediaType === 'video'"

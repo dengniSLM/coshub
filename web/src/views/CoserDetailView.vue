@@ -1,11 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Search, Archive, Film, Images, FolderKanban } from '@lucide/vue'
+import {
+  ArrowLeft,
+  Search,
+  Archive,
+  Film,
+  Images,
+  FolderKanban,
+  Heart,
+  Pencil,
+  X,
+} from '@lucide/vue'
 import {
   fetchAlbums,
   fetchArchives,
   fetchCoserDetail,
+  patchCoser,
+  toggleCoserFavorite,
   type Album,
   type ArchivePackage,
   type CoserDetail,
@@ -33,6 +45,13 @@ const PAGE_SIZE = 48
 const archives = ref<ArchivePackage[]>([])
 const loadingArchives = ref(false)
 
+// 编辑资料弹窗状态
+const showEditModal = ref(false)
+const editName = ref('')
+const editAliasesText = ref('')
+const editDesc = ref('')
+const savingEdit = ref(false)
+
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 async function loadHeader() {
@@ -40,6 +59,39 @@ async function loadHeader() {
   coser.value = await fetchCoserDetail(coserId.value)
   if (coser.value.albumCount === 0 && coser.value.archiveCount > 0) {
     activeTab.value = 'archives'
+  }
+}
+
+async function handleToggleFav() {
+  if (!coser.value) return
+  const res = await toggleCoserFavorite(coser.value.id)
+  coser.value.isFavorite = res.isFavorite
+}
+
+function openEditModal() {
+  if (!coser.value) return
+  editName.value = coser.value.name
+  editAliasesText.value = coser.value.aliases.join(', ')
+  editDesc.value = coser.value.description || ''
+  showEditModal.value = true
+}
+
+async function submitEdit() {
+  if (!coser.value || !editName.value.trim()) return
+  savingEdit.value = true
+  try {
+    const aliases = editAliasesText.value
+      .split(/[,，/、]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    coser.value = await patchCoser(coser.value.id, {
+      name: editName.value.trim(),
+      aliases,
+      description: editDesc.value.trim(),
+    })
+    showEditModal.value = false
+  } finally {
+    savingEdit.value = false
   }
 }
 
@@ -143,25 +195,57 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <span
-            v-if="coser.codePrefix"
-            class="rounded-md bg-zinc-800 px-2 py-0.5 font-mono text-xs text-zinc-300"
-          >
-            #{{ coser.codePrefix }}
-          </span>
-          <h1 class="text-2xl font-bold text-white">{{ coser.name }}</h1>
-          <span
-            v-for="al in coser.aliases"
-            :key="al"
-            class="rounded-full border border-zinc-700 bg-zinc-800/70 px-2.5 py-0.5 text-xs text-zinc-300"
-          >
-            {{ al }}
-          </span>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              v-if="coser.codePrefix"
+              class="rounded-md bg-zinc-800 px-2 py-0.5 font-mono text-xs text-zinc-300"
+            >
+              #{{ coser.codePrefix }}
+            </span>
+            <h1 class="text-2xl font-bold text-white">{{ coser.name }}</h1>
+            <span
+              v-for="al in coser.aliases"
+              :key="al"
+              class="rounded-full border border-zinc-700 bg-zinc-800/70 px-2.5 py-0.5 text-xs text-zinc-300"
+            >
+              {{ al }}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition"
+              :class="
+                coser.isFavorite
+                  ? 'border-rose-500/50 bg-rose-500/15 text-rose-400'
+                  : 'border-canvas-border bg-canvas-elevated text-zinc-300 hover:border-zinc-600'
+              "
+              @click="handleToggleFav"
+            >
+              <Heart class="h-3.5 w-3.5" :class="{ 'fill-current': coser.isFavorite }" />
+              {{ coser.isFavorite ? '已收藏' : '收藏 Coser' }}
+            </button>
+
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+              @click="openEditModal"
+            >
+              <Pencil class="h-3.5 w-3.5" />
+              编辑资料
+            </button>
+          </div>
         </div>
+
+        <p v-if="coser.description" class="mt-2 text-xs leading-relaxed text-zinc-300">
+          {{ coser.description }}
+        </p>
 
         <p class="mt-1 truncate font-mono text-xs text-zinc-500">
           目录: {{ coser.dirName }}
+          <span v-if="coser.isManualOverride" class="ml-2 text-amber-400/90">· 已开启重扫保护</span>
         </p>
 
         <div class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-zinc-300">
@@ -215,7 +299,6 @@ onBeforeUnmount(() => {
 
     <!-- Tab 1: 已解压作品区 -->
     <section v-if="activeTab === 'albums' && coser" class="mt-5">
-      <!-- 二级分类胶囊栏（当有年份/子模特/合集包时自动显示） -->
       <div
         v-if="coser.collections.length > 0"
         class="mb-4 flex items-center gap-2 overflow-x-auto pb-1"
@@ -252,7 +335,6 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 套图内部过滤栏 -->
       <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div class="relative w-full sm:w-72">
           <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
@@ -285,6 +367,7 @@ onBeforeUnmount(() => {
           >
             <option value="issue">按期号正序</option>
             <option value="issue_desc">按期号倒序</option>
+            <option value="last_read">最近阅读优先</option>
             <option value="images">按图片数</option>
             <option value="size">按文件体积</option>
             <option value="recent">按入库时间</option>
@@ -366,5 +449,78 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
+
+    <!-- 编辑 Coser 资料模态框 -->
+    <div
+      v-if="showEditModal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      @click.self="showEditModal = false"
+    >
+      <div class="w-full max-w-md rounded-2xl border border-canvas-border bg-canvas-card p-6 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-semibold text-white">编辑 Coser 资料</h3>
+          <button
+            type="button"
+            class="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+            @click="showEditModal = false"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <div class="mt-4 space-y-4 text-xs">
+          <div>
+            <label class="mb-1.5 block font-medium text-zinc-300">主显示名称</label>
+            <input
+              v-model="editName"
+              type="text"
+              class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+            />
+          </div>
+
+          <div>
+            <label class="mb-1.5 block font-medium text-zinc-300">别名列表（多个用逗号分隔）</label>
+            <input
+              v-model="editAliasesText"
+              type="text"
+              placeholder="如：Yiko湿润兔, 兔娘"
+              class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+            />
+          </div>
+
+          <div>
+            <label class="mb-1.5 block font-medium text-zinc-300">备注说明</label>
+            <textarea
+              v-model="editDesc"
+              rows="3"
+              placeholder="可选填写风格备注或社媒信息..."
+              class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+            />
+          </div>
+
+          <p class="text-[11px] text-zinc-500">
+            保存后不会修改物理磁盘文件夹名，且后续重扫媒体库不会覆盖手工编辑内容（可在看图灯箱中一键更换头像）。
+          </p>
+        </div>
+
+        <div class="mt-6 flex justify-end gap-2.5">
+          <button
+            type="button"
+            class="rounded-xl border border-canvas-border px-4 py-2 text-xs text-zinc-300 hover:border-zinc-600"
+            @click="showEditModal = false"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            :disabled="savingEdit || !editName.trim()"
+            class="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+            @click="submitEdit"
+          >
+            {{ savingEdit ? '保存中...' : '保存修改' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
