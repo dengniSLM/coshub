@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dengniSLM/coshub/backend/internal/api"
+	"github.com/dengniSLM/coshub/backend/internal/archive"
 	"github.com/dengniSLM/coshub/backend/internal/config"
 	"github.com/dengniSLM/coshub/backend/internal/media"
 	"github.com/dengniSLM/coshub/backend/internal/scanner"
@@ -51,6 +52,7 @@ func main() {
 
 	var st *store.Store
 	var scanEngine *scanner.Engine
+	var archiveMgr *archive.Manager
 	if cfg.DatabaseURL != "" {
 		initCtx, cancel := context.WithTimeout(appCtx, 15*time.Second)
 		var err error
@@ -79,6 +81,9 @@ func main() {
 
 		scanEngine = scanner.NewEngine(cfg.MediaRoot, st, logger)
 		scanEngine.SetAfterScanHook(thumbPool.Wake)
+
+		archiveMgr = archive.NewManager(cfg.MediaRoot, st, scanEngine, logger)
+		archiveMgr.Start(appCtx)
 	} else {
 		logger.Warn("未配置 DATABASE_URL，服务以无数据库模式启动")
 	}
@@ -86,7 +91,7 @@ func main() {
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           api.NewRouter(cfg, st, scanEngine, mediaProc, logger),
+		Handler:           api.NewRouter(cfg, st, scanEngine, mediaProc, logger, api.WithArchiveManager(archiveMgr)),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

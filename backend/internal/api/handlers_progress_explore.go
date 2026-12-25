@@ -18,6 +18,10 @@ var allowedJunkDeleteExts = map[string]struct{}{
 	".ug-tmp": {},
 	".bat":    {},
 	".txt":    {},
+	".html":   {},
+	".htm":    {},
+	".lnk":    {},
+	".chm":    {},
 }
 
 func (s *Server) handleUpdateAlbumProgress(w http.ResponseWriter, req *http.Request) {

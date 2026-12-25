@@ -43,10 +43,15 @@ var junkExts = map[string]string{
 	"url":    "shortcut_url",
 	"ug-tmp": "ugreen_temp",
 	"bat":    "batch_script",
+	"html":   "promo_html",
+	"htm":    "promo_html",
+	"lnk":    "windows_lnk",
+	"chm":    "promo_chm",
 }
 
 var adTxtKeywords = []string{
 	"网站", "浏览器", "地址", "声明", "天堂", "资源", "论坛", "关注",
+	"说明", "福利", "解压", "电报", "群", "最新",
 	".com", ".net", ".vip", ".cc", ".org", ".xyz", "http",
 }
 
@@ -201,4 +206,41 @@ func SniffArchiveMagic(absPath string) string {
 	default:
 		return ""
 	}
+}
+
+// IsExtractedJunkFile 判断解压工作区中的单个文件是否属于可安全直接物理剔除的推广垃圾或系统残留文件。
+// 安全红线：凡扩展名命中图片、视频或压缩归档格式的，一律返回 false，确保绝不误伤任何媒体文件（即使文件名含网址前缀）。
+func IsExtractedJunkFile(fileName string) (bool, string) {
+	lowerName := strings.ToLower(strings.TrimSpace(fileName))
+	if lowerName == "" {
+		return false, ""
+	}
+	switch lowerName {
+	case "thumbs.db", "desktop.ini", ".ds_store", "__macosx":
+		return true, "os_metadata"
+	}
+
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(lowerName)), ".")
+	if _, isImg := imageExts[ext]; isImg {
+		return false, ""
+	}
+	if _, isVid := videoExts[ext]; isVid {
+		return false, ""
+	}
+	switch ext {
+	case "7z", "rar", "zip", "001", "z01":
+		return false, ""
+	}
+
+	if rule, isJunk := junkExts[ext]; isJunk {
+		return true, rule
+	}
+	if ext == "txt" {
+		for _, kw := range adTxtKeywords {
+			if strings.Contains(lowerName, kw) {
+				return true, "promo_txt"
+			}
+		}
+	}
+	return false, ""
 }
