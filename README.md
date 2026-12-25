@@ -38,7 +38,7 @@
 
 ## 三、目录结构与交付状态
 
-当前已完成 **Phase 1（MVP 核心看图与扫描链路）** 与 **Phase 2（`v0.2.0` 个性化体验、三级收藏精选墙、阅读进度记忆、随机探索与推广垃圾清理）**，生产实例运行于绿联 NAS 内网高位端口 `http://192.168.9.6:38095`：
+当前已完成 **Phase 1（MVP 核心看图与扫描链路）**、**Phase 2（`v0.2.0` 三级收藏精选墙、阅读进度记忆、随机探索与推广垃圾清理）** 与 **Phase 3（`v0.3.0` 三槽位跟手丝滑横向滑动画轨、密码本管理与双层加密归档自动解压入库）**，生产实例运行于绿联 NAS 内网高位端口 `http://192.168.9.6:38095`：
 
 ```text
 coshub/
@@ -50,14 +50,16 @@ coshub/
 │   ├── 02-directory-parser-and-media-pipeline.md    # 多目录解析引擎、媒体缓存管道与二期解压设计
 │   ├── 03-architecture-database-and-api.md          # 系统架构、PostgreSQL 表结构、API 与部署路线图
 │   ├── 04-phase1-implementation-plan.md             # 第一阶段（Phase 1 MVP）7 个子任务细化实施计划
-│   └── 05-phase2-implementation-plan.md             # 第二阶段（Phase 2 个性化体验）6 个子任务细化实施计划
+│   ├── 05-phase2-implementation-plan.md             # 第二阶段（Phase 2 个性化体验）6 个子任务细化实施计划
+│   └── 06-phase3-implementation-plan.md             # 第三阶段（Phase 3 丝滑滑动与双层自动解压）5 个子任务实施计划
 ├── backend/                                         # Go 1.23 后端工程目录
 │   ├── cmd/coshub/main.go                           # 服务启动入口与内置 -healthcheck 探针
 │   ├── internal/
 │   │   ├── config/                                  # 环境变量与运行配置（默认高位端口 38095）
-│   │   ├── scanner/                                 # 多目录启发式扫描器、魔数嗅探与自然排序
+│   │   ├── scanner/                                 # 多目录启发式扫描器、魔数嗅探与单 Coser 定向增量同步
+│   │   ├── archive/                                 # 双层防重名隔离沙箱解压、垃圾直删、删源包与后台串行队列
 │   │   ├── media/                                   # libvips 双级 WebP 缓存与 FFmpeg 视频管道
-│   │   ├── store/                                   # PostgreSQL 数据访问层、三级收藏、阅读进度与迁移
+│   │   ├── store/                                   # PostgreSQL 数据访问层、三级收藏、密码本、战报与迁移
 │   │   └── api/                                     # REST API 路由与静态资源 SPA 托管
 │   └── go.mod
 ├── web/                                             # Vue 3 + TypeScript 前端工程目录
@@ -83,3 +85,4 @@ coshub/
 3. **[03 - 系统架构、数据库表结构与部署路线图](./docs/03-architecture-database-and-api.md)**：整体架构拓扑、PostgreSQL 完整表设计、核心 API 定义、绿联 NAS 容器权限配置与四阶段实施计划。
 4. **[04 - 第一阶段（Phase 1 MVP）细化实施计划](./docs/04-phase1-implementation-plan.md)**：`P1-1` ~ `P1-7` 实施拆解记录。
 5. **[05 - 第二阶段（Phase 2 个性化体验与文件治理）细化实施计划](./docs/05-phase2-implementation-plan.md)**：`P2-1` ~ `P2-6` 实施拆解记录。
+6. **[06 - 第三阶段（Phase 3 丝滑跟手滑动与双层加密归档自动解压）细化实施计划](./docs/06-phase3-implementation-plan.md)**：`P3-1` ~ `P3-5` 实施拆解记录。
