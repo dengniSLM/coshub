@@ -7,7 +7,7 @@
 ## 一、项目核心上下文
 
 - **运行目标主机**：绿联 NAS `DXP4800PLUS`（`192.168.9.6`，UGOS Pro / Debian 12，`linux/amd64`，SSH 别名 `ssh nas`）。
-- **访问边界**：仅限家庭局域网（`192.168.9.0/24`）与 WireGuard 异地组网（`192.168.19.0/24`）通过内网端口 `http://192.168.9.6:8095` 免登录直连，**严禁配置公网映射或 NPM 公网反代**。
+- **访问边界**：仅限家庭局域网（`192.168.9.0/24`）与 WireGuard 异地组网（`192.168.19.0/24`）通过内网高位端口 `http://192.168.9.6:38095` 免登录直连，**严禁配置公网映射或 NPM 公网反代**。
 - **技术栈**：
   - 后端：Go `1.23+`（`Chi` 路由 + `pgx/v5` + `libvips` 图像处理 + `FFmpeg` 视频流/VAAPI 硬解 + `7zz` 归档嗅探）
   - 前端：Vue 3 + TypeScript + Vite + Tailwind CSS + Pinia（单容器内由 Go 托管构建产物）
@@ -17,6 +17,7 @@
   - 多目录解析引擎与媒体管道：[docs/02-directory-parser-and-media-pipeline.md](./docs/02-directory-parser-and-media-pipeline.md)
   - 架构、数据库表结构与 API：[docs/03-architecture-database-and-api.md](./docs/03-architecture-database-and-api.md)
   - 第一阶段细化实施计划：[docs/04-phase1-implementation-plan.md](./docs/04-phase1-implementation-plan.md)
+  - 第二阶段细化实施计划：[docs/05-phase2-implementation-plan.md](./docs/05-phase2-implementation-plan.md)
 
 ---
 

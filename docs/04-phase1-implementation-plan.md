@@ -8,7 +8,7 @@
 
 ## 一、阶段总目标与验收基线
 
-Phase 1 完成后，CosHub 将正式部署运行于绿联 NAS `http://192.168.9.6:8095`（家庭内网与 WireGuard 免登录直达），能够完整索引 `/home/dengniSLM/Cosplay` 下的 `2.9 TB` 媒体库，支持按 Coser 分组浏览、按套图主题毫秒级模糊搜索、查看未解压归档清单、后台自动生成 WebP 缩略图，并在电脑与手机双端流畅体验「网格挑图 + 灯箱翻页缩放 + 条漫连续下拉 + 原生视频流式秒播」。
+Phase 1 完成后，CosHub 将正式部署运行于绿联 NAS `http://192.168.9.6:38095`（家庭内网与 WireGuard 免登录直达），能够完整索引 `/home/dengniSLM/Cosplay` 下的 `2.9 TB` 媒体库，支持按 Coser 分组浏览、按套图主题毫秒级模糊搜索、查看未解压归档清单、后台自动生成 WebP 缩略图，并在电脑与手机双端流畅体验「网格挑图 + 灯箱翻页缩放 + 条漫连续下拉 + 原生视频流式秒播」。
 
 ---
 
@@ -115,8 +115,8 @@ flowchart LR
 ### P1-7：绿联 NAS 生产编排部署、2.9TB 真机实测与台账同步
 - **目标**：将 Phase 1 成果正式部署上线至绿联 NAS 并用真实全量数据验收。
 - **核心交付项**：
-  1. 完善 `deploy/docker-compose.yml`（严格配置 `user: "1000:10"`、`group_add: ["44", "105"]`、`/dev/dri`、`8095:8095`、`host.docker.internal:43637`、挂载 `/home/dengniSLM/Cosplay` 与 `/volume1/Develop/coshub/cache`）及一键跨架构构建推送脚本 `deploy/scripts/deploy-nas.sh`；
+  1. 完善 `deploy/docker-compose.yml`（严格配置 `user: "1000:10"`、`group_add: ["44", "105"]`、`/dev/dri`、`38095:38095`、`host.docker.internal:43637`、挂载 `/home/dengniSLM/Cosplay` 与 `/volume1/Develop/coshub/cache`）及一键跨架构构建推送脚本 `deploy/scripts/deploy-nas.sh`；
   2. 部署至 NAS `/volume1/Develop/coshub`，触发对 `2.9 TB` 媒体库的首次真实扫描与后台缩略图生成；
   3. 抽检各类复杂目录（`咬一口兔娘`、`森萝财团`、`rioko凉凉子`、`柚木`、`年年nnian`、`AT鲨` 等）的归类准确性、自然排序与未解压 7z 归档识别结果，针对真实边缘 case 微调解析规则；
-  4. 同步在外层 NAS 运维仓更新 `8095` 端口占用表与 `coshub` 容器台账。
-- **验收标准**：电脑与手机在局域网 / WireGuard 下访问 `http://192.168.9.6:8095` 打开即看、翻页与播视频丝滑稳定，源目录零多余文件产生。
+  4. 同步在外层 NAS 运维仓更新 `38095` 端口占用表与 `coshub` 容器台账。
+- **验收标准**：电脑与手机在局域网 / WireGuard 下访问 `http://192.168.9.6:38095` 打开即看、翻页与播视频丝滑稳定，源目录零多余文件产生。

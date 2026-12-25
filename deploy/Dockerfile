@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
 FROM debian:bookworm-slim AS runtime
 ENV DEBIAN_FRONTEND=noninteractive \
     TZ=Asia/Shanghai \
-    PORT=8095 \
+    PORT=38095 \
     ENV=production \
     MEDIA_ROOT=/data/cosplay \
     CACHE_ROOT=/app/cache \
@@ -47,7 +47,7 @@ WORKDIR /app
 COPY --from=go-builder /out/coshub /app/coshub
 COPY --from=web-builder /build/web/dist /app/web/dist
 
-EXPOSE 8095
+EXPOSE 38095
 USER 1000:10
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/app/coshub", "-healthcheck"]
