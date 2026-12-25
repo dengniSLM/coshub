@@ -80,13 +80,16 @@ func TestDoubleLayerSameNameExtractionAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 打包内层无后缀加密 7z：buildTmp/inner_stage/露露子 01E
+	// 打包内层无后缀加密 7z：7zz a 默认会自动追加 .7z 后缀，打包后重命名剥离后缀以 1:1 复现真实无后缀伪装包
 	innerStageDir := filepath.Join(buildTmp, "inner_stage")
 	_ = os.MkdirAll(innerStageDir, 0o755)
 	innerArchiveAbs := filepath.Join(innerStageDir, "露露子 01E")
-	cmdInner := exec.Command(bin7z, "a", "-t7z", "-m0=Copy", "-p"+testPwd, "-mhe=on", innerArchiveAbs, filepath.Join(buildTmp, "payload", "露露子 01E"))
+	cmdInner := exec.Command(bin7z, "a", "-t7z", "-m0=Copy", "-p"+testPwd, "-mhe=on", innerArchiveAbs+".7z", filepath.Join(buildTmp, "payload", "露露子 01E"))
 	if out, err := cmdInner.CombinedOutput(); err != nil {
 		t.Fatalf("打包内层测试 7z 失败: %v\n%s", err, string(out))
+	}
+	if err := os.Rename(innerArchiveAbs+".7z", innerArchiveAbs); err != nil {
+		t.Fatal(err)
 	}
 
 	// 打包外层无后缀同名加密 7z 到真实媒体库目录：001森萝财团/062-069 [FREE]/露露子 01E
@@ -95,9 +98,12 @@ func TestDoubleLayerSameNameExtractionAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	outerArchiveAbs := filepath.Join(targetBatchDir, "露露子 01E")
-	cmdOuter := exec.Command(bin7z, "a", "-t7z", "-m0=Copy", "-p"+testPwd, "-mhe=on", outerArchiveAbs, innerArchiveAbs)
+	cmdOuter := exec.Command(bin7z, "a", "-t7z", "-m0=Copy", "-p"+testPwd, "-mhe=on", outerArchiveAbs+".7z", innerArchiveAbs)
 	if out, err := cmdOuter.CombinedOutput(); err != nil {
 		t.Fatalf("打包外层测试 7z 失败: %v\n%s", err, string(out))
+	}
+	if err := os.Rename(outerArchiveAbs+".7z", outerArchiveAbs); err != nil {
+		t.Fatal(err)
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
