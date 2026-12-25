@@ -18,6 +18,7 @@
   - 架构、数据库表结构与 API：[docs/03-architecture-database-and-api.md](./docs/03-architecture-database-and-api.md)
   - 第一阶段细化实施计划：[docs/04-phase1-implementation-plan.md](./docs/04-phase1-implementation-plan.md)
   - 第二阶段细化实施计划：[docs/05-phase2-implementation-plan.md](./docs/05-phase2-implementation-plan.md)
+  - 第三阶段细化实施计划：[docs/06-phase3-implementation-plan.md](./docs/06-phase3-implementation-plan.md)
 
 ---
 

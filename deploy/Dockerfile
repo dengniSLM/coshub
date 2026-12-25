@@ -15,7 +15,7 @@ WORKDIR /build/backend
 COPY backend/go.mod backend/go.sum* ./
 RUN go mod download
 COPY backend/ ./
-ARG APP_VERSION=0.2.0
+ARG APP_VERSION=0.3.0
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -trimpath -ldflags="-s -w -X github.com/dengniSLM/coshub/backend/internal/config.DefaultVersion=${APP_VERSION}" \
     -o /out/coshub ./cmd/coshub
