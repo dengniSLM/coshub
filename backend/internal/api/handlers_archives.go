@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/dengniSLM/coshub/backend/internal/archive"
@@ -57,6 +58,13 @@ func (s *Server) handleEnqueueArchiveExtract(w http.ResponseWriter, req *http.Re
 		DeleteSource: body.DeleteSource,
 	})
 	if err != nil {
+		if errors.Is(err, archive.ErrLowDiskSpace) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": queueSt.StopReason,
+				"queue": queueSt,
+			})
+			return
+		}
 		s.logger.Error("归档包入队解压失败", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "入队解压任务失败"})
 		return
@@ -87,6 +95,7 @@ func (s *Server) handleGetArchiveExtractJobs(w http.ResponseWriter, req *http.Re
 	if s.archiveMgr != nil {
 		queueSt = s.archiveMgr.Status()
 	} else {
+		queueSt.ActiveJobs = []archive.ActiveJobSnapshot{}
 		queueSt.QueuedArchiveIDs = []int64{}
 	}
 
