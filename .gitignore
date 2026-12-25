@@ -1,8 +1,9 @@
 # 编译产物与可执行文件
-bin/
-dist/
-coshub
-coshub-server
+/bin/
+/dist/
+/coshub
+/coshub-server
+/backend/coshub
 *.exe
 *.out
 
