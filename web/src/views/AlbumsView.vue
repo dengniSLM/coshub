@@ -1,0 +1,173 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Search, X, Film } from '@lucide/vue'
+import { fetchAlbums, type Album } from '@/api/client'
+import AlbumCard from '@/components/AlbumCard.vue'
+
+const route = useRoute()
+const router = useRouter()
+
+const query = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const videoFilter = ref<'all' | 'video' | 'image'>(
+  route.query.hasVideo === 'true' ? 'video' : route.query.hasVideo === 'false' ? 'image' : 'all',
+)
+const sortBy = ref(typeof route.query.sort === 'string' ? route.query.sort : 'recent')
+
+const albums = ref<Album[]>([])
+const total = ref(0)
+const loading = ref(false)
+const PAGE_SIZE = 48
+
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+async function loadList(reset = true) {
+  loading.value = true
+  try {
+    const offset = reset ? 0 : albums.value.length
+    const hasVideo =
+      videoFilter.value === 'video' ? true : videoFilter.value === 'image' ? false : null
+    const res = await fetchAlbums({
+      q: query.value.trim() || undefined,
+      hasVideo,
+      sort: sortBy.value,
+      limit: PAGE_SIZE,
+      offset,
+    })
+    albums.value = reset ? res.items : [...albums.value, ...res.items]
+    total.value = res.total
+  } finally {
+    loading.value = false
+  }
+}
+
+function syncUrlQuery() {
+  const nextQuery: Record<string, string> = {}
+  if (query.value.trim()) nextQuery.q = query.value.trim()
+  if (videoFilter.value === 'video') nextQuery.hasVideo = 'true'
+  if (videoFilter.value === 'image') nextQuery.hasVideo = 'false'
+  if (sortBy.value !== 'recent') nextQuery.sort = sortBy.value
+  router.replace({ query: nextQuery })
+}
+
+watch([videoFilter, sortBy], () => {
+  syncUrlQuery()
+  loadList(true)
+})
+
+watch(query, () => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => {
+    syncUrlQuery()
+    loadList(true)
+  }, 220)
+})
+
+onMounted(() => {
+  loadList(true)
+})
+
+onBeforeUnmount(() => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+})
+</script>
+
+<template>
+  <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+    <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">作品库 · 主题检索</h1>
+        <p class="mt-1 text-xs text-zinc-400 sm:text-sm">
+          共匹配到 <span class="font-semibold text-zinc-200">{{ total.toLocaleString() }}</span> 套作品
+        </p>
+      </div>
+
+      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <!-- 主题关键词搜索框 -->
+        <div class="relative w-full sm:w-80">
+          <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+          <input
+            v-model="query"
+            type="search"
+            placeholder="输入主题、角色名、期号或 Coser..."
+            class="w-full rounded-xl border border-canvas-border bg-canvas-card py-2 pl-9 pr-8 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-accent"
+          />
+          <button
+            v-if="query"
+            type="button"
+            class="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-white"
+            @click="query = ''"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <!-- 媒体类型切换 -->
+        <div class="flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card p-1">
+          <button
+            type="button"
+            class="rounded-lg px-2.5 py-1.5 text-xs font-medium transition"
+            :class="videoFilter === 'all' ? 'bg-accent text-white' : 'text-zinc-400 hover:text-zinc-200'"
+            @click="videoFilter = 'all'"
+          >
+            全部
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition"
+            :class="videoFilter === 'video' ? 'bg-accent text-white' : 'text-zinc-400 hover:text-zinc-200'"
+            @click="videoFilter = 'video'"
+          >
+            <Film class="h-3.5 w-3.5" />
+            含视频
+          </button>
+          <button
+            type="button"
+            class="rounded-lg px-2.5 py-1.5 text-xs font-medium transition"
+            :class="videoFilter === 'image' ? 'bg-accent text-white' : 'text-zinc-400 hover:text-zinc-200'"
+            @click="videoFilter = 'image'"
+          >
+            纯图片
+          </button>
+        </div>
+
+        <!-- 排序维度 -->
+        <select
+          v-model="sortBy"
+          class="rounded-xl border border-canvas-border bg-canvas-card px-3 py-2 text-xs text-zinc-200 outline-none focus:border-accent"
+        >
+          <option value="recent">最新入库</option>
+          <option value="issue">期号正序</option>
+          <option value="issue_desc">期号倒序</option>
+          <option value="images">图片最多</option>
+          <option value="size">体积最大</option>
+        </select>
+      </div>
+    </div>
+
+    <div
+      v-if="albums.length === 0 && !loading"
+      class="mt-10 rounded-2xl border border-canvas-border bg-canvas-card/50 py-16 text-center text-sm text-zinc-500"
+    >
+      未找到匹配该主题条件的作品
+    </div>
+
+    <div
+      v-else
+      class="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 sm:gap-4"
+    >
+      <AlbumCard v-for="alb in albums" :key="alb.id" :album="alb" />
+    </div>
+
+    <div v-if="albums.length < total" class="mt-8 text-center">
+      <button
+        type="button"
+        :disabled="loading"
+        class="rounded-xl border border-canvas-border bg-canvas-card px-6 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 disabled:opacity-50"
+        @click="loadList(false)"
+      >
+        {{ loading ? '正在加载...' : `加载更多 (${albums.length} / ${total})` }}
+      </button>
+    </div>
+  </div>
+</template>

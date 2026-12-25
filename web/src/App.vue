@@ -9,12 +9,17 @@ const health = ref<HealthStatus | null>(null)
 const healthError = ref(false)
 
 const navItems = [
-  { name: '探索', to: '/', routeName: 'explore', icon: Compass },
-  { name: 'Coser 馆', to: '/cosers', routeName: 'cosers', icon: Users },
-  { name: '作品库', to: '/albums', routeName: 'albums', icon: Images },
-  { name: '精选收藏', to: '/favorites', routeName: 'favorites', icon: Heart },
-  { name: '维护中心', to: '/library', routeName: 'library', icon: HardDrive },
+  { name: '探索', to: '/', matchPrefix: '/', exact: true, icon: Compass },
+  { name: 'Coser 馆', to: '/cosers', matchPrefix: '/cosers', exact: false, icon: Users },
+  { name: '作品库', to: '/albums', matchPrefix: '/albums', exact: false, icon: Images },
+  { name: '精选收藏', to: '/favorites', matchPrefix: '/favorites', exact: false, icon: Heart },
+  { name: '维护中心', to: '/library', matchPrefix: '/library', exact: false, icon: HardDrive },
 ]
+
+function isNavActive(item: (typeof navItems)[number]): boolean {
+  if (item.exact) return route.path === item.to
+  return route.path === item.matchPrefix || route.path.startsWith(`${item.matchPrefix}/`)
+}
 
 onMounted(async () => {
   try {
@@ -48,7 +53,7 @@ onMounted(async () => {
           :to="item.to"
           class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors"
           :class="
-            route.name === item.routeName
+            isNavActive(item)
               ? 'bg-accent/15 text-accent'
               : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100'
           "
@@ -107,7 +112,7 @@ onMounted(async () => {
           :key="item.to"
           :to="item.to"
           class="flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium transition-colors"
-          :class="route.name === item.routeName ? 'text-accent' : 'text-zinc-400'"
+          :class="isNavActive(item) ? 'text-accent' : 'text-zinc-400'"
         >
           <component :is="item.icon" class="h-5 w-5" />
           <span>{{ item.name }}</span>
