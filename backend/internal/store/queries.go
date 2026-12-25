@@ -49,15 +49,31 @@ SELECT
     (SELECT COUNT(*) FROM junk_files),
     COALESCE((SELECT SUM(total_size_bytes) FROM cosers), 0),
     (SELECT COUNT(*) FROM media_items WHERE thumb_status = 1),
-    (SELECT COUNT(*) FROM media_items WHERE thumb_status = 0);`
+    (SELECT COUNT(*) FROM media_items WHERE thumb_status = 0),
+    (SELECT COUNT(*) FROM cosers WHERE is_favorite = TRUE),
+    (SELECT COUNT(*) FROM albums WHERE is_favorite = TRUE),
+    (SELECT COUNT(*) FROM media_items WHERE is_favorite = TRUE);`
 
 	if err := s.pool.QueryRow(ctx, statSQL).Scan(
 		&ov.CoserCount, &ov.AlbumCount, &ov.ImageCount, &ov.VideoCount,
 		&ov.ArchiveCount, &ov.JunkCount, &ov.TotalSizeBytes,
 		&ov.ThumbReadyCount, &ov.ThumbPendingCount,
+		&ov.FavoriteCoserCount, &ov.FavoriteAlbumCount, &ov.FavoriteMediaCount,
 	); err != nil {
 		return ov, fmt.Errorf("查询媒体库统计失败: %w", err)
 	}
+
+	readingStatus := int16(1)
+	contRes, err := s.ListAlbums(ctx, AlbumFilter{
+		ReadStatus: &readingStatus,
+		SortBy:     "last_read",
+		Limit:      12,
+		Offset:     0,
+	})
+	if err != nil {
+		return ov, err
+	}
+	ov.ContinueAlbums = contRes.Items
 
 	recentRes, err := s.ListAlbums(ctx, AlbumFilter{
 		SortBy: "recent",
@@ -213,6 +229,10 @@ func (s *Store) ListAlbums(ctx context.Context, f AlbumFilter) (AlbumListResult,
 		args = append(args, *f.HasVideo)
 		conds = append(conds, fmt.Sprintf("a.has_video = $%d", len(args)))
 	}
+	if f.ReadStatus != nil {
+		args = append(args, *f.ReadStatus)
+		conds = append(conds, fmt.Sprintf("a.read_status = $%d", len(args)))
+	}
 	if f.FavoriteOnly {
 		conds = append(conds, "a.is_favorite = TRUE")
 	}
@@ -232,12 +252,16 @@ func (s *Store) ListAlbums(ctx context.Context, f AlbumFilter) (AlbumListResult,
 	switch f.SortBy {
 	case "recent":
 		orderClause = "ORDER BY a.created_at DESC, a.id DESC"
+	case "last_read":
+		orderClause = "ORDER BY a.last_read_at DESC NULLS LAST, a.id DESC"
 	case "images":
 		orderClause = "ORDER BY a.image_count DESC, a.id DESC"
 	case "size":
 		orderClause = "ORDER BY a.total_size_bytes DESC, a.id DESC"
 	case "issue_desc":
 		orderClause = "ORDER BY a.issue_code DESC, a.raw_dir_name DESC, a.id DESC"
+	case "random":
+		orderClause = "ORDER BY RANDOM()"
 	}
 
 	args = append(args, f.Limit, f.Offset)
