@@ -63,6 +63,17 @@ func main() {
 		defer st.Close()
 		logger.Info("PostgreSQL 数据库连接与 Schema 自动迁移已完成")
 
+		if len(cfg.DefaultArchivePasswords) > 0 {
+			seedCtx, seedCancel := context.WithTimeout(appCtx, 5*time.Second)
+			seeded, seedErr := st.SeedArchivePasswords(seedCtx, cfg.DefaultArchivePasswords, "环境变量自动预置")
+			seedCancel()
+			if seedErr != nil {
+				logger.Warn("种子化默认解压密码失败", "error", seedErr)
+			} else if seeded > 0 {
+				logger.Info("已向解压密码本幂等预置默认密码", "count", seeded)
+			}
+		}
+
 		thumbPool := media.NewWorkerPool(st, mediaProc, cfg.ThumbWorkers, logger)
 		thumbPool.Start(appCtx)
 

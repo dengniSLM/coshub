@@ -92,6 +92,11 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Post("/library/scan", srv.handleTriggerScan)
 		apiRouter.Get("/library/status", srv.handleLibraryStatus)
 		apiRouter.Get("/library/archives", srv.handleListArchives)
+		apiRouter.Get("/library/archives/logs", srv.handleListArchiveExtractionLogs)
+		apiRouter.Get("/library/passwords", srv.handleListArchivePasswords)
+		apiRouter.Post("/library/passwords", srv.handleUpsertArchivePassword)
+		apiRouter.Patch("/library/passwords/{id}", srv.handlePatchArchivePassword)
+		apiRouter.Delete("/library/passwords/{id}", srv.handleDeleteArchivePassword)
 		apiRouter.Get("/library/junk-files", srv.handleListJunkFiles)
 		apiRouter.Delete("/library/junk-files", srv.handleDeleteJunkFiles)
 

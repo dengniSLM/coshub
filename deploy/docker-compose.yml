@@ -24,6 +24,7 @@ services:
       - DATABASE_URL=${DATABASE_URL}
       - THUMB_WORKERS=${THUMB_WORKERS:-4}
       - VAAPI_DEVICE=${VAAPI_DEVICE:-/dev/dri/renderD128}
+      - DEFAULT_ARCHIVE_PASSWORDS=${DEFAULT_ARCHIVE_PASSWORDS:-}
     volumes:
       - ${HOST_MEDIA_ROOT:-/home/dengniSLM/Cosplay}:/data/cosplay
       - ${HOST_CACHE_ROOT:-/volume1/Develop/coshub/cache}:/app/cache

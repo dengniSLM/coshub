@@ -317,3 +317,63 @@ type RandomAlbumFilter struct {
 	HasVideo   *bool
 	CoserID    *int64
 }
+
+// ArchivePassword 表示密码本中的单条常用解压密码记录
+type ArchivePassword struct {
+	ID        int64      `json:"id"`
+	Password  string     `json:"password"`
+	Note      string     `json:"note"`
+	Enabled   bool       `json:"enabled"`
+	HitCount  int        `json:"hitCount"`
+	LastHitAt *time.Time `json:"lastHitAt,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
+}
+
+type PatchArchivePasswordInput struct {
+	Note    *string
+	Enabled *bool
+}
+
+// ArchiveExtractionLog 记录单次归档包解压历史战报与产出的套图信息
+type ArchiveExtractionLog struct {
+	ID                int64     `json:"id"`
+	ArchiveID         *int64    `json:"archiveId,omitempty"`
+	CoserID           *int64    `json:"coserId,omitempty"`
+	CoserName         string    `json:"coserName,omitempty"`
+	BatchLabel        string    `json:"batchLabel"`
+	RelPath           string    `json:"relPath"`
+	FileName          string    `json:"fileName"`
+	Status            string    `json:"status"`
+	LayersExtracted   int       `json:"layersExtracted"`
+	MediaExtracted    int       `json:"mediaExtracted"`
+	JunkRemoved       int       `json:"junkRemoved"`
+	JunkFreedBytes    int64     `json:"junkFreedBytes"`
+	SourceDeleted     bool      `json:"sourceDeleted"`
+	SourceFreedBytes  int64     `json:"sourceFreedBytes"`
+	ExtractedPaths    []string  `json:"extractedPaths"`
+	ExtractedAlbumIDs []int64   `json:"extractedAlbumIds"`
+	ErrorMessage      string    `json:"errorMessage,omitempty"`
+	DurationMs        int64     `json:"durationMs"`
+	CreatedAt         time.Time `json:"createdAt"`
+}
+
+type CreateExtractionLogInput struct {
+	ArchiveID         *int64
+	CoserID           *int64
+	CoserName         string
+	BatchLabel        string
+	RelPath           string
+	FileName          string
+	Status            string
+	LayersExtracted   int
+	MediaExtracted    int
+	JunkRemoved       int
+	JunkFreedBytes    int64
+	SourceDeleted     bool
+	SourceFreedBytes  int64
+	ExtractedPaths    []string
+	ExtractedAlbumIDs []int64
+	ErrorMessage      string
+	DurationMs        int64
+}
