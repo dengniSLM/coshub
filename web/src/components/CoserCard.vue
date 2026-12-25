@@ -1,0 +1,87 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import { Archive, Film, Image as ImageIcon } from '@lucide/vue'
+import type { Coser } from '@/api/client'
+import { formatBytes, mediaThumbUrl } from '@/utils/format'
+
+defineProps<{
+  coser: Coser
+}>()
+
+const imgLoaded = ref(false)
+const imgFailed = ref(false)
+</script>
+
+<template>
+  <RouterLink
+    :to="`/cosers/${coser.id}`"
+    class="group relative flex flex-col overflow-hidden rounded-2xl border border-canvas-border bg-canvas-card transition-all duration-300 hover:-translate-y-0.5 hover:border-zinc-700 hover:shadow-xl hover:shadow-black/40"
+  >
+    <div class="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
+      <img
+        v-if="coser.avatarMediaId && !imgFailed"
+        :src="mediaThumbUrl(coser.avatarMediaId)"
+        :alt="coser.name"
+        loading="lazy"
+        class="h-full w-full object-cover transition-all duration-500 group-hover:scale-105"
+        :class="imgLoaded ? 'opacity-100' : 'opacity-0'"
+        @load="imgLoaded = true"
+        @error="imgFailed = true"
+      />
+      <div
+        v-if="!coser.avatarMediaId || imgFailed || !imgLoaded"
+        class="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-zinc-800 via-zinc-900 to-black text-4xl font-bold text-zinc-600"
+      >
+        {{ coser.name.slice(0, 1) }}
+      </div>
+
+      <!-- 顶部徽标层 -->
+      <div class="absolute inset-x-2.5 top-2.5 flex items-start justify-between gap-1.5">
+        <span
+          v-if="coser.codePrefix"
+          class="rounded-md bg-black/65 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-200 backdrop-blur-md"
+        >
+          #{{ coser.codePrefix }}
+        </span>
+        <span v-else />
+
+        <span
+          v-if="coser.archiveCount > 0"
+          class="inline-flex items-center gap-1 rounded-md bg-amber-500/85 px-2 py-0.5 text-[11px] font-medium text-zinc-950 backdrop-blur-md"
+          title="存在待解压归档压缩包"
+        >
+          <Archive class="h-3 w-3" />
+          {{ coser.archiveCount }}
+        </span>
+      </div>
+
+      <!-- 底部渐变遮罩与姓名信息 -->
+      <div
+        class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent p-3.5 pt-12"
+      >
+        <h3 class="truncate text-base font-semibold text-white group-hover:text-accent">
+          {{ coser.name }}
+        </h3>
+        <p v-if="coser.aliases.length > 0" class="mt-0.5 truncate text-xs text-zinc-400">
+          {{ coser.aliases.join(' / ') }}
+        </p>
+
+        <div class="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-zinc-300">
+          <span class="font-medium text-white">{{ coser.albumCount }} 套</span>
+          <span class="inline-flex items-center gap-1 text-zinc-400">
+            <ImageIcon class="h-3 w-3" />
+            {{ coser.imageCount.toLocaleString() }}
+          </span>
+          <span v-if="coser.videoCount > 0" class="inline-flex items-center gap-1 text-emerald-400">
+            <Film class="h-3 w-3" />
+            {{ coser.videoCount }}
+          </span>
+          <span class="ml-auto text-[10px] text-zinc-500">
+            {{ formatBytes(coser.totalSizeBytes) }}
+          </span>
+        </div>
+      </div>
+    </div>
+  </RouterLink>
+</template>
