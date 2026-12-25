@@ -82,7 +82,14 @@ func main() {
 		scanEngine = scanner.NewEngine(cfg.MediaRoot, st, logger)
 		scanEngine.SetAfterScanHook(thumbPool.Wake)
 
-		archiveMgr = archive.NewManager(cfg.MediaRoot, st, scanEngine, logger)
+		archiveMgr = archive.NewManager(
+			cfg.MediaRoot,
+			st,
+			scanEngine,
+			logger,
+			archive.WithMaxWorkers(cfg.MaxExtractWorkers),
+			archive.WithMinFreeDiskPercent(cfg.MinFreeDiskPercent),
+		)
 		archiveMgr.Start(appCtx)
 	} else {
 		logger.Warn("未配置 DATABASE_URL，服务以无数据库模式启动")

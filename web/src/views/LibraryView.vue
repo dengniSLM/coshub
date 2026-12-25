@@ -32,6 +32,7 @@ import {
   patchArchivePassword,
   triggerLibraryScan,
   upsertArchivePassword,
+  type ActiveArchiveJob,
   type ArchiveExtractionLog,
   type ArchivePackage,
   type ArchivePassword,
@@ -50,6 +51,7 @@ const junkFiles = ref<JunkFile[]>([])
 const activePanel = ref<'archives' | 'logs' | 'passwords' | 'junks'>('archives')
 const triggering = ref(false)
 const actionBanner = ref('')
+const errorBanner = ref('')
 
 // 归档筛选、批量解压选项与实时队列
 const archiveFilterText = ref('')
@@ -112,7 +114,13 @@ const totalJunkBytes = computed(() =>
 )
 
 function showBanner(msg: string) {
+  errorBanner.value = ''
   actionBanner.value = msg
+}
+
+function showError(err: unknown) {
+  actionBanner.value = ''
+  errorBanner.value = err instanceof Error ? err.message : '操作失败'
 }
 
 async function refreshStatusAndJobs() {
@@ -162,8 +170,12 @@ async function startScan(mode: 'incremental' | 'full') {
   }
 }
 
+function getActiveJob(archId: number): ActiveArchiveJob | undefined {
+  return queueStatus.value?.activeJobs?.find((j) => j.archiveId === archId)
+}
+
 function isArchiveActive(archId: number): boolean {
-  return queueStatus.value?.currentJob?.archiveId === archId
+  return Boolean(getActiveJob(archId)) || queueStatus.value?.currentJob?.archiveId === archId
 }
 
 function isArchiveQueued(archId: number): boolean {
@@ -187,6 +199,9 @@ async function handleExtractSingle(arch: ArchivePackage) {
     })
     queueStatus.value = res.queue
     await loadArchives()
+  } catch (err) {
+    showError(err)
+    await refreshStatusAndJobs()
   } finally {
     submittingExtract.value = false
   }
@@ -203,8 +218,13 @@ async function handleExtractSelected() {
     })
     queueStatus.value = res.queue
     selectedArchiveIds.value = []
-    showBanner(`已将 ${res.enqueuedCount || count} 个归档包推入双层自动解压队列`)
+    showBanner(
+      `已将 ${res.enqueuedCount || count} 个归档包推入后台队列（最大 ${res.queue.maxConcurrency ?? 3} 路并行解压）`,
+    )
     await loadArchives()
+  } catch (err) {
+    showError(err)
+    await refreshStatusAndJobs()
   } finally {
     submittingExtract.value = false
   }
@@ -219,8 +239,14 @@ async function confirmExtractAll() {
     })
     queueStatus.value = res.queue
     showConfirmExtractAllModal.value = false
-    showBanner(`已将全库 ${res.enqueuedCount} 个归档包推入后台自动解压队列`)
+    showBanner(
+      `已将全库 ${res.enqueuedCount} 个归档包推入后台队列（最大 ${res.queue.maxConcurrency ?? 3} 路并行解压，空间低于 10% 自动安全停机）`,
+    )
     await loadArchives()
+  } catch (err) {
+    showConfirmExtractAllModal.value = false
+    showError(err)
+    await refreshStatusAndJobs()
   } finally {
     submittingExtract.value = false
   }
@@ -371,6 +397,25 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!-- 低磁盘空间保护熔断告警横幅 -->
+    <div
+      v-if="queueStatus?.stoppedByLowDisk && queueStatus.stopReason"
+      class="mt-4 flex items-center gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-200"
+    >
+      <AlertCircle class="h-4 w-4 shrink-0 text-rose-400" />
+      <span>{{ queueStatus.stopReason }}</span>
+    </div>
+
+    <div
+      v-if="errorBanner"
+      class="mt-4 flex items-center justify-between rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-300"
+    >
+      <span>{{ errorBanner }}</span>
+      <button type="button" class="text-rose-400 hover:underline" @click="errorBanner = ''">
+        关闭
+      </button>
+    </div>
+
     <!-- 全局操作结果横幅 -->
     <div
       v-if="actionBanner"
@@ -461,10 +506,12 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
-      <!-- 3. 双层归档自动解压队列 -->
+      <!-- 3. 双层归档自动解压队列（最大 3 路并发 + 10% 空间保护） -->
       <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-sm font-semibold text-white">双层自动解压队列</span>
+          <span class="text-sm font-semibold text-white">
+            双层自动解压池 ({{ queueStatus?.activeCount ?? 0 }}/{{ queueStatus?.maxConcurrency ?? 3 }})
+          </span>
           <div class="flex items-center gap-2">
             <button
               v-if="queueStatus && queueStatus.queuedCount > 0"
@@ -480,7 +527,14 @@ onBeforeUnmount(() => {
               class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-300"
             >
               <RefreshCw class="h-3 w-3 animate-spin" />
-              解压中
+              {{ queueStatus.activeCount ?? 1 }} 路运行中
+            </span>
+            <span
+              v-else-if="queueStatus?.stoppedByLowDisk"
+              class="inline-flex items-center gap-1 text-xs font-medium text-rose-400"
+            >
+              <AlertCircle class="h-3.5 w-3.5" />
+              低空间保护已停机
             </span>
             <span v-else class="inline-flex items-center gap-1 text-xs text-emerald-400">
               <CheckCircle2 class="h-3.5 w-3.5" />
@@ -489,20 +543,52 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <!-- NAS 存储卷实时剩余空间与 10% 熔断保护线 -->
         <div
-          v-if="queueStatus?.currentJob"
-          class="mt-3 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs"
+          v-if="queueStatus && (queueStatus.diskTotalBytes ?? 0) > 0"
+          class="mt-2.5 flex items-center justify-between text-[11px]"
         >
-          <div class="flex items-center justify-between font-medium text-amber-200">
-            <span class="truncate">
-              正在剥离第 {{ queueStatus.currentJob.currentLayer }} 层：{{ queueStatus.currentJob.fileName }}
-            </span>
-            <span class="ml-2 shrink-0 font-mono text-[11px]">
-              {{ formatBytes(queueStatus.currentJob.totalSizeBytes) }}
-            </span>
-          </div>
-          <div class="mt-0.5 truncate text-[11px] text-amber-300/80">
-            {{ queueStatus.currentJob.coserName }} · {{ queueStatus.currentJob.batchLabel }}
+          <span class="text-zinc-400">
+            NAS 剩余空间:
+            <strong
+              :class="
+                (queueStatus.diskFreePercent ?? 100) < (queueStatus.minFreePercent ?? 10)
+                  ? 'text-rose-400'
+                  : (queueStatus.diskFreePercent ?? 100) < 15
+                    ? 'text-amber-300'
+                    : 'text-emerald-400'
+              "
+            >
+              {{ (queueStatus.diskFreePercent ?? 0).toFixed(1) }}%
+            </strong>
+            ({{ formatBytes(queueStatus.diskAvailBytes ?? 0) }})
+          </span>
+          <span class="text-zinc-500">
+            低于 {{ queueStatus.minFreePercent ?? 10 }}% 收尾即停
+          </span>
+        </div>
+
+        <!-- 并行运行中的最多 3 个活跃解压任务列表 -->
+        <div
+          v-if="queueStatus?.activeJobs && queueStatus.activeJobs.length > 0"
+          class="mt-2.5 space-y-1.5"
+        >
+          <div
+            v-for="job in queueStatus.activeJobs"
+            :key="job.archiveId"
+            class="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-1.5 text-xs"
+          >
+            <div class="flex items-center justify-between font-medium text-amber-200">
+              <span class="truncate">
+                [通道 #{{ job.workerId || 1 }}] 第 {{ job.currentLayer }} 层：{{ job.fileName }}
+              </span>
+              <span class="ml-2 shrink-0 font-mono text-[11px]">
+                {{ formatBytes(job.totalSizeBytes) }}
+              </span>
+            </div>
+            <div class="truncate text-[11px] text-amber-300/80">
+              {{ job.coserName }} · {{ job.batchLabel }}
+            </div>
           </div>
         </div>
 
@@ -718,7 +804,7 @@ onBeforeUnmount(() => {
                     class="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-medium text-amber-300"
                   >
                     <RefreshCw class="h-3 w-3 animate-spin" />
-                    第 {{ queueStatus?.currentJob?.currentLayer ?? 1 }} 层解压中
+                    第 {{ getActiveJob(arch.id)?.currentLayer ?? 1 }} 层解压中
                   </span>
                   <span
                     v-else-if="isArchiveQueued(arch.id) || arch.status === 'QUEUED'"

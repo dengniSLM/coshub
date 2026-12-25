@@ -7,17 +7,19 @@ import (
 )
 
 // DefaultVersion 为应用默认语义版本号（可通过编译期 -ldflags -X 或环境变量 APP_VERSION 覆盖）
-var DefaultVersion = "0.3.0"
+var DefaultVersion = "0.3.1"
 
 // Config 保存服务运行期全部配置参数
 type Config struct {
-	Env          string
-	Port         int
-	MediaRoot    string
-	CacheRoot    string
-	WebDistDir   string
-	DatabaseURL  string
+	Env                     string
+	Port                    int
+	MediaRoot               string
+	CacheRoot               string
+	WebDistDir              string
+	DatabaseURL             string
 	ThumbWorkers            int
+	MaxExtractWorkers       int
+	MinFreeDiskPercent      float64
 	VAAPIDevice             string
 	Version                 string
 	DefaultArchivePasswords []string
@@ -26,13 +28,15 @@ type Config struct {
 // Load 从环境变量加载配置并提供安全的默认值
 func Load() Config {
 	return Config{
-		Env:          getEnv("ENV", "production"),
-		Port:         getEnvInt("PORT", 38095),
-		MediaRoot:    getEnv("MEDIA_ROOT", "/data/cosplay"),
-		CacheRoot:    getEnv("CACHE_ROOT", "/app/cache"),
-		WebDistDir:   getEnv("WEB_DIST_DIR", "/app/web/dist"),
-		DatabaseURL:  getEnv("DATABASE_URL", ""),
+		Env:                     getEnv("ENV", "production"),
+		Port:                    getEnvInt("PORT", 38095),
+		MediaRoot:               getEnv("MEDIA_ROOT", "/data/cosplay"),
+		CacheRoot:               getEnv("CACHE_ROOT", "/app/cache"),
+		WebDistDir:              getEnv("WEB_DIST_DIR", "/app/web/dist"),
+		DatabaseURL:             getEnv("DATABASE_URL", ""),
 		ThumbWorkers:            getEnvInt("THUMB_WORKERS", 4),
+		MaxExtractWorkers:       clampInt(getEnvInt("MAX_EXTRACT_WORKERS", 3), 1, 3),
+		MinFreeDiskPercent:      getEnvFloat("MIN_FREE_DISK_PERCENT", 10.0),
 		VAAPIDevice:             getEnv("VAAPI_DEVICE", "/dev/dri/renderD128"),
 		Version:                 getEnv("APP_VERSION", DefaultVersion),
 		DefaultArchivePasswords: parsePasswordList(os.Getenv("DEFAULT_ARCHIVE_PASSWORDS")),
@@ -78,4 +82,26 @@ func getEnvInt(key string, fallback int) int {
 		return fallback
 	}
 	return parsed
+}
+
+func getEnvFloat(key string, fallback float64) float64 {
+	val, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(val) == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+	if err != nil || parsed <= 0 || parsed >= 100 {
+		return fallback
+	}
+	return parsed
+}
+
+func clampInt(val, minVal, maxVal int) int {
+	if val < minVal {
+		return minVal
+	}
+	if val > maxVal {
+		return maxVal
+	}
+	return val
 }

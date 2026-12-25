@@ -188,6 +188,7 @@ export interface ArchivePassword {
 
 export interface ActiveArchiveJob {
   archiveId: number
+  workerId?: number
   coserName?: string
   batchLabel: string
   fileName: string
@@ -200,12 +201,21 @@ export interface ActiveArchiveJob {
 
 export interface ArchiveQueueStatus {
   running: boolean
+  maxConcurrency?: number
+  activeCount?: number
+  activeJobs?: ActiveArchiveJob[]
   currentJob?: ActiveArchiveJob
   queuedCount: number
   queuedArchiveIds: number[]
   completedCount: number
   needPasswordCount: number
   failedCount: number
+  stoppedByLowDisk?: boolean
+  stopReason?: string
+  diskTotalBytes?: number
+  diskAvailBytes?: number
+  diskFreePercent?: number
+  minFreePercent?: number
 }
 
 export interface ArchiveExtractionLog {

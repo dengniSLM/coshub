@@ -23,6 +23,7 @@ import {
   fetchCoserDetail,
   patchCoser,
   toggleCoserFavorite,
+  type ActiveArchiveJob,
   type Album,
   type ArchivePackage,
   type ArchiveQueueStatus,
@@ -53,6 +54,7 @@ const loadingArchives = ref(false)
 const archiveQueue = ref<ArchiveQueueStatus | null>(null)
 const extractingCoserArchives = ref(false)
 const deleteSourceOnCoserExtract = ref(true)
+const coserExtractError = ref('')
 const showPwdModal = ref(false)
 const pwdTargetArchive = ref<ArchivePackage | null>(null)
 const pwdInput = ref('')
@@ -144,8 +146,12 @@ async function loadArchives() {
   }
 }
 
+function getPkgActiveJob(id: number): ActiveArchiveJob | undefined {
+  return archiveQueue.value?.activeJobs?.find((j) => j.archiveId === id)
+}
+
 function isPkgActive(id: number): boolean {
-  return archiveQueue.value?.currentJob?.archiveId === id
+  return Boolean(getPkgActiveJob(id)) || archiveQueue.value?.currentJob?.archiveId === id
 }
 
 function isPkgQueued(id: number): boolean {
@@ -159,6 +165,7 @@ async function handleExtractPkg(arch: ArchivePackage) {
     showPwdModal.value = true
     return
   }
+  coserExtractError.value = ''
   extractingCoserArchives.value = true
   try {
     const res = await enqueueArchiveExtraction({
@@ -167,6 +174,9 @@ async function handleExtractPkg(arch: ArchivePackage) {
     })
     archiveQueue.value = res.queue
     await loadArchives()
+  } catch (err) {
+    coserExtractError.value = err instanceof Error ? err.message : '入队解压失败'
+    await loadArchives()
   } finally {
     extractingCoserArchives.value = false
   }
@@ -174,6 +184,7 @@ async function handleExtractPkg(arch: ArchivePackage) {
 
 async function handleExtractAllCoserArchives() {
   if (!coserId.value || archives.value.length === 0) return
+  coserExtractError.value = ''
   extractingCoserArchives.value = true
   try {
     const res = await enqueueArchiveExtraction({
@@ -181,6 +192,9 @@ async function handleExtractAllCoserArchives() {
       deleteSource: deleteSourceOnCoserExtract.value,
     })
     archiveQueue.value = res.queue
+    await loadArchives()
+  } catch (err) {
+    coserExtractError.value = err instanceof Error ? err.message : '批量入队解压失败'
     await loadArchives()
   } finally {
     extractingCoserArchives.value = false
@@ -492,17 +506,23 @@ onBeforeUnmount(() => {
     <!-- Tab 2: 待解压归档清单 -->
     <section v-if="activeTab === 'archives'" class="mt-5">
       <div
+        v-if="(archiveQueue?.stoppedByLowDisk && archiveQueue.stopReason) || coserExtractError"
+        class="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200"
+      >
+        {{ coserExtractError || archiveQueue?.stopReason }}
+      </div>
+
+      <div
         v-if="archives.length > 0"
         class="mb-4 flex flex-wrap items-center justify-between gap-3"
       >
         <div class="text-xs text-zinc-400">
-          <span v-if="archiveQueue?.running && archiveQueue.currentJob" class="inline-flex items-center gap-1.5 text-amber-300">
+          <span v-if="archiveQueue?.running" class="inline-flex items-center gap-1.5 text-amber-300">
             <RefreshCw class="h-3.5 w-3.5 animate-spin" />
-            正在剥离第 {{ archiveQueue.currentJob.currentLayer }} 层：{{ archiveQueue.currentJob.fileName }}
-            （队列剩余 {{ archiveQueue.queuedCount }}）
+            后台 {{ archiveQueue.activeCount ?? 1 }}/{{ archiveQueue.maxConcurrency ?? 3 }} 路并行解压中（队列剩余 {{ archiveQueue.queuedCount }}，NAS 剩余空间 {{ (archiveQueue.diskFreePercent ?? 0).toFixed(1) }}%）
           </span>
           <span v-else>
-            共 <strong class="text-white">{{ archives.length }}</strong> 个待解压归档包，解压入库后将自动归入「已解压作品」
+            共 <strong class="text-white">{{ archives.length }}</strong> 个待解压归档包（最大 3 路并行解压，空间低于 10% 自动收尾停止）
           </span>
         </div>
 
@@ -570,7 +590,7 @@ onBeforeUnmount(() => {
                     class="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-medium text-amber-300"
                   >
                     <RefreshCw class="h-3 w-3 animate-spin" />
-                    第 {{ archiveQueue?.currentJob?.currentLayer ?? 1 }} 层解压中
+                    第 {{ getPkgActiveJob(arch.id)?.currentLayer ?? 1 }} 层解压中
                   </span>
                   <span
                     v-else-if="isPkgQueued(arch.id) || arch.status === 'QUEUED'"

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dengniSLM/coshub/backend/internal/scanner"
@@ -54,6 +55,7 @@ type Extractor struct {
 	mediaRoot string
 	bin7zz    string
 	logger    *slog.Logger
+	commitMu  sync.Mutex // 保护多并发任务同时向同一目标父目录落盘与删除源包时的毫秒级临界区
 }
 
 // NewExtractor 创建归档解压引擎
@@ -242,6 +244,10 @@ func (e *Extractor) Extract(
 	outcome.MediaExtracted = finalInspect.mediaCount
 
 	// 6. 计算防套娃目标路径并通过同卷两阶段原子交换完成落盘（完美兼容“外层无后缀压缩包名 == 解压作品文件夹名”）
+	// 加锁保护毫秒级 rename 落盘临界区，确保 3 路并发 Worker 同时向同一批次文件夹落盘时零竞态冲突
+	e.commitMu.Lock()
+	defer e.commitMu.Unlock()
+
 	parentRelDir := filepath.ToSlash(filepath.Dir(pkg.RelPath))
 	if parentRelDir == "." {
 		parentRelDir = ""
