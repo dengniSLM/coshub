@@ -197,8 +197,8 @@ func (s *Store) ListAlbums(ctx context.Context, f AlbumFilter) (AlbumListResult,
 		args = append(args, "%"+q+"%")
 		idx := len(args)
 		conds = append(conds, fmt.Sprintf(
-			"((a.theme_title || ' ' || a.issue_code || ' ' || a.raw_dir_name) ILIKE $%d OR (c.name || ' ' || c.aliases_text) ILIKE $%d)",
-			idx, idx,
+			"((a.theme_title || ' ' || a.issue_code || ' ' || a.raw_dir_name) ILIKE $%d OR (c.name || ' ' || c.aliases_text) ILIKE $%d OR EXISTS (SELECT 1 FROM album_tags at JOIN tags t ON t.id = at.tag_id WHERE at.album_id = a.id AND t.name ILIKE $%d))",
+			idx, idx, idx,
 		))
 	}
 	if f.CoserID != nil {
@@ -308,6 +308,29 @@ WHERE a.id = $1;`
 		return d, ErrNotFound
 	}
 	if err != nil {
+		return d, err
+	}
+
+	tagRows, err := s.pool.Query(ctx, `
+SELECT t.name
+FROM album_tags at
+JOIN tags t ON t.id = at.tag_id
+WHERE at.album_id = $1
+ORDER BY t.name ASC`, albumID)
+	if err != nil {
+		return d, err
+	}
+	defer tagRows.Close()
+
+	d.Tags = make([]string, 0)
+	for tagRows.Next() {
+		var tn string
+		if err := tagRows.Scan(&tn); err != nil {
+			return d, err
+		}
+		d.Tags = append(d.Tags, tn)
+	}
+	if err := tagRows.Err(); err != nil {
 		return d, err
 	}
 

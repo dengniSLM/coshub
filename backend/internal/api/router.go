@@ -69,14 +69,21 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 
 		apiRouter.Get("/cosers", srv.handleListCosers)
 		apiRouter.Get("/cosers/{id}", srv.handleGetCoserDetail)
+		apiRouter.Patch("/cosers/{id}", srv.handlePatchCoser)
+		apiRouter.Post("/cosers/{id}/favorite", srv.handleToggleCoserFavorite)
 
 		apiRouter.Get("/albums", srv.handleListAlbums)
 		apiRouter.Get("/albums/{id}", srv.handleGetAlbumDetail)
+		apiRouter.Patch("/albums/{id}", srv.handlePatchAlbum)
+		apiRouter.Post("/albums/{id}/favorite", srv.handleToggleAlbumFavorite)
 
 		apiRouter.Get("/media/{id}/thumb", srv.handleMediaThumb)
 		apiRouter.Get("/media/{id}/preview", srv.handleMediaPreview)
 		apiRouter.Get("/media/{id}/original", srv.handleMediaOriginal)
 		apiRouter.Get("/media/{id}/stream", srv.handleMediaStream)
+		apiRouter.Post("/media/{id}/favorite", srv.handleToggleMediaFavorite)
+
+		apiRouter.Get("/favorites/media", srv.handleListFavoriteMedia)
 
 		apiRouter.Post("/library/scan", srv.handleTriggerScan)
 		apiRouter.Get("/library/status", srv.handleLibraryStatus)

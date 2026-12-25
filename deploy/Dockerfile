@@ -22,16 +22,9 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
 
 # Stage 3: Debian 12 Bookworm 运行时镜像（含 libvips、FFmpeg、7zz 与 Intel VAAPI 驱动）
 FROM debian:bookworm-slim AS runtime
-ENV DEBIAN_FRONTEND=noninteractive \
-    TZ=Asia/Shanghai \
-    PORT=38095 \
-    ENV=production \
-    MEDIA_ROOT=/data/cosplay \
-    CACHE_ROOT=/app/cache \
-    WEB_DIST_DIR=/app/web/dist
 
 RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates \
     tzdata \
     libvips-tools \
@@ -42,6 +35,13 @@ RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debia
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data/cosplay /app/cache /app/web/dist \
     && chown -R 1000:10 /app /data/cosplay
+
+ENV TZ=Asia/Shanghai \
+    PORT=38095 \
+    ENV=production \
+    MEDIA_ROOT=/data/cosplay \
+    CACHE_ROOT=/app/cache \
+    WEB_DIST_DIR=/app/web/dist
 
 WORKDIR /app
 COPY --from=go-builder /out/coshub /app/coshub
