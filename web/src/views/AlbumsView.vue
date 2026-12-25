@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Search, X, Film } from '@lucide/vue'
+import { Search, X, Film, Heart } from '@lucide/vue'
 import { fetchAlbums, type Album } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
 
@@ -12,6 +12,10 @@ const query = ref(typeof route.query.q === 'string' ? route.query.q : '')
 const videoFilter = ref<'all' | 'video' | 'image'>(
   route.query.hasVideo === 'true' ? 'video' : route.query.hasVideo === 'false' ? 'image' : 'all',
 )
+const readStatusFilter = ref<string>(
+  typeof route.query.readStatus === 'string' ? route.query.readStatus : 'all',
+)
+const favoriteOnly = ref(route.query.favoriteOnly === 'true')
 const sortBy = ref(typeof route.query.sort === 'string' ? route.query.sort : 'recent')
 
 const albums = ref<Album[]>([])
@@ -27,9 +31,13 @@ async function loadList(reset = true) {
     const offset = reset ? 0 : albums.value.length
     const hasVideo =
       videoFilter.value === 'video' ? true : videoFilter.value === 'image' ? false : null
+    const readStatus =
+      readStatusFilter.value === 'all' ? null : Number(readStatusFilter.value)
     const res = await fetchAlbums({
       q: query.value.trim() || undefined,
       hasVideo,
+      readStatus,
+      favoriteOnly: favoriteOnly.value,
       sort: sortBy.value,
       limit: PAGE_SIZE,
       offset,
@@ -46,11 +54,13 @@ function syncUrlQuery() {
   if (query.value.trim()) nextQuery.q = query.value.trim()
   if (videoFilter.value === 'video') nextQuery.hasVideo = 'true'
   if (videoFilter.value === 'image') nextQuery.hasVideo = 'false'
+  if (readStatusFilter.value !== 'all') nextQuery.readStatus = readStatusFilter.value
+  if (favoriteOnly.value) nextQuery.favoriteOnly = 'true'
   if (sortBy.value !== 'recent') nextQuery.sort = sortBy.value
   router.replace({ query: nextQuery })
 }
 
-watch([videoFilter, sortBy], () => {
+watch([videoFilter, readStatusFilter, favoriteOnly, sortBy], () => {
   syncUrlQuery()
   loadList(true)
 })
@@ -74,7 +84,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-    <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+    <div class="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
       <div>
         <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">作品库 · 主题检索</h1>
         <p class="mt-1 text-xs text-zinc-400 sm:text-sm">
@@ -82,14 +92,13 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
-      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-        <!-- 主题关键词搜索框 -->
-        <div class="relative w-full sm:w-80">
+      <div class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+        <div class="relative w-full sm:w-72">
           <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
           <input
             v-model="query"
             type="search"
-            placeholder="输入主题、角色名、期号或 Coser..."
+            placeholder="搜主题、角色名、标签或 Coser..."
             class="w-full rounded-xl border border-canvas-border bg-canvas-card py-2 pl-9 pr-8 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-accent"
           />
           <button
@@ -102,7 +111,20 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <!-- 媒体类型切换 -->
+        <button
+          type="button"
+          class="inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition"
+          :class="
+            favoriteOnly
+              ? 'border-rose-500/50 bg-rose-500/15 text-rose-400'
+              : 'border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600'
+          "
+          @click="favoriteOnly = !favoriteOnly"
+        >
+          <Heart class="h-3.5 w-3.5" :class="{ 'fill-current': favoriteOnly }" />
+          仅看收藏
+        </button>
+
         <div class="flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card p-1">
           <button
             type="button"
@@ -131,16 +153,27 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <!-- 排序维度 -->
+        <select
+          v-model="readStatusFilter"
+          class="rounded-xl border border-canvas-border bg-canvas-card px-3 py-2 text-xs text-zinc-200 outline-none focus:border-accent"
+        >
+          <option value="all">全部阅读状态</option>
+          <option value="0">未看</option>
+          <option value="1">阅读中</option>
+          <option value="2">已看完</option>
+        </select>
+
         <select
           v-model="sortBy"
           class="rounded-xl border border-canvas-border bg-canvas-card px-3 py-2 text-xs text-zinc-200 outline-none focus:border-accent"
         >
           <option value="recent">最新入库</option>
+          <option value="last_read">最近阅读</option>
           <option value="issue">期号正序</option>
           <option value="issue_desc">期号倒序</option>
           <option value="images">图片最多</option>
           <option value="size">体积最大</option>
+          <option value="random">随机打乱</option>
         </select>
       </div>
     </div>
@@ -159,7 +192,7 @@ onBeforeUnmount(() => {
       <AlbumCard v-for="alb in albums" :key="alb.id" :album="alb" />
     </div>
 
-    <div v-if="albums.length < total" class="mt-8 text-center">
+    <div v-if="albums.length < total && sortBy !== 'random'" class="mt-8 text-center">
       <button
         type="button"
         :disabled="loading"

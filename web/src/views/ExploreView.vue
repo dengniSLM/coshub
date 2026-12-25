@@ -7,25 +7,39 @@ import {
   Users,
   Images,
   Film,
-  Archive,
+  Heart,
   RefreshCw,
   ArrowRight,
   Sparkles,
+  Dices,
+  BookOpen,
 } from '@lucide/vue'
 import {
   fetchExploreOverview,
   fetchGlobalSearch,
+  fetchRandomAlbum,
+  fetchRandomMedia,
+  toggleMediaFavorite,
   triggerLibraryScan,
   type GlobalSearchResponse,
   type LibraryOverview,
+  type MediaWithContext,
 } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
+import LightboxViewer from '@/components/reader/LightboxViewer.vue'
 import { formatBytes, mediaThumbUrl } from '@/utils/format'
 
 const router = useRouter()
 const overview = ref<LibraryOverview | null>(null)
 const loading = ref(true)
 const scanStarting = ref(false)
+
+// 随机探索状态
+const rollingAlbum = ref(false)
+const randomFeed = ref<MediaWithContext[]>([])
+const loadingRandomFeed = ref(false)
+const randomLightboxOpen = ref(false)
+const randomLightboxIdx = ref(0)
 
 const searchQuery = ref('')
 const searching = ref(false)
@@ -39,6 +53,48 @@ async function loadOverview() {
   } finally {
     loading.value = false
   }
+}
+
+async function refreshRandomFeed() {
+  loadingRandomFeed.value = true
+  try {
+    const res = await fetchRandomMedia({ limit: 12, mediaType: 'image' })
+    randomFeed.value = res.items
+  } finally {
+    loadingRandomFeed.value = false
+  }
+}
+
+async function openRandomBlindBox(unreadOnly: boolean) {
+  rollingAlbum.value = true
+  try {
+    const alb = await fetchRandomAlbum({ unreadOnly })
+    router.push(`/albums/${alb.id}`)
+  } catch {
+    // 若无未看套图则退回全库随机
+    if (unreadOnly) {
+      const alb = await fetchRandomAlbum({ unreadOnly: false })
+      router.push(`/albums/${alb.id}`)
+    }
+  } finally {
+    rollingAlbum.value = false
+  }
+}
+
+async function handleToggleRandomItemFav(item: MediaWithContext) {
+  const res = await toggleMediaFavorite(item.id)
+  item.isFavorite = res.isFavorite
+  if (overview.value) {
+    overview.value.favoriteMediaCount = Math.max(
+      0,
+      overview.value.favoriteMediaCount + (res.isFavorite ? 1 : -1),
+    )
+  }
+}
+
+function openRandomLightbox(idx: number) {
+  randomLightboxIdx.value = idx
+  randomLightboxOpen.value = true
 }
 
 watch(searchQuery, (q) => {
@@ -75,8 +131,8 @@ async function startInitialScan() {
   }
 }
 
-onMounted(() => {
-  loadOverview()
+onMounted(async () => {
+  await Promise.all([loadOverview(), refreshRandomFeed()])
 })
 
 onBeforeUnmount(() => {
@@ -86,33 +142,60 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-    <!-- 顶部标题与全局主题/Coser 搜索框 -->
-    <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+    <!-- 顶部标题、随机抽卡盲盒按钮与全局主题搜索框 -->
+    <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
       <div>
         <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">探索馆藏</h1>
         <p class="mt-1 text-xs text-zinc-400 sm:text-sm">
-          按主题、角色名、期号或 Coser 别名即时检索私有写真与视频
+          按主题、角色名、标签或 Coser 别名即时检索，或开启随机盲盒探索
         </p>
       </div>
 
-      <div class="relative w-full md:max-w-md">
-        <Search class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-        <input
-          v-model="searchQuery"
-          type="search"
-          placeholder="搜主题 / 角色 / Coser / 期号（如：蕾姆、修女、NO.001）"
-          class="w-full rounded-xl border border-canvas-border bg-canvas-card py-2.5 pl-10 pr-9 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20"
-          @keydown.enter="submitFullThemeSearch"
-          @keydown.esc="searchQuery = ''"
-        />
-        <button
-          v-if="searchQuery"
-          type="button"
-          class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-zinc-400 hover:text-white"
-          @click="searchQuery = ''"
+      <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+        <div
+          v-if="overview && overview.albumCount > 0"
+          class="flex items-center gap-2"
         >
-          <X class="h-4 w-4" />
-        </button>
+          <button
+            type="button"
+            :disabled="rollingAlbum"
+            class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3.5 py-2.5 text-xs font-semibold text-white shadow-lg shadow-accent/20 transition hover:bg-accent-hover disabled:opacity-50 sm:flex-none"
+            @click="openRandomBlindBox(true)"
+          >
+            <Dices class="h-4 w-4" :class="{ 'animate-spin': rollingAlbum }" />
+            随机抽一套未看
+          </button>
+
+          <button
+            type="button"
+            :disabled="rollingAlbum"
+            class="inline-flex items-center justify-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-card px-3 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 disabled:opacity-50"
+            title="全库随机抽一套作品"
+            @click="openRandomBlindBox(false)"
+          >
+            全库随机
+          </button>
+        </div>
+
+        <div class="relative w-full sm:w-80 lg:w-96">
+          <Search class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+          <input
+            v-model="searchQuery"
+            type="search"
+            placeholder="搜主题 / 角色 / 标签 / Coser（如：蕾姆、修女）"
+            class="w-full rounded-xl border border-canvas-border bg-canvas-card py-2.5 pl-10 pr-9 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20"
+            @keydown.enter="submitFullThemeSearch"
+            @keydown.esc="searchQuery = ''"
+          />
+          <button
+            v-if="searchQuery"
+            type="button"
+            class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-zinc-400 hover:text-white"
+            @click="searchQuery = ''"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
       </div>
     </div>
 
@@ -139,7 +222,6 @@ onBeforeUnmount(() => {
       <div v-if="searching" class="py-8 text-center text-sm text-zinc-500">正在检索...</div>
 
       <div v-else-if="searchResult" class="mt-4 space-y-6">
-        <!-- 匹配的 Coser 芯片条 -->
         <div v-if="searchResult.cosers.length > 0">
           <div class="mb-2.5 text-xs font-medium text-zinc-400">匹配的 Coser</div>
           <div class="flex flex-wrap gap-2.5">
@@ -169,7 +251,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 匹配的作品套图 -->
         <div v-if="searchResult.albums.length > 0">
           <div class="mb-3 text-xs font-medium text-zinc-400">
             匹配的主题作品（{{ searchResult.totalAlbums }} 套）
@@ -199,7 +280,9 @@ onBeforeUnmount(() => {
           <Users class="h-4 w-4 text-accent" />
         </div>
         <div class="mt-2 text-2xl font-bold text-white">{{ overview.coserCount }}</div>
-        <div class="mt-1 text-[11px] text-zinc-500">自动识别编号与括号别名</div>
+        <div class="mt-1 text-[11px] text-zinc-500">
+          总容量 {{ formatBytes(overview.totalSizeBytes) }}
+        </div>
       </RouterLink>
 
       <RouterLink
@@ -229,22 +312,24 @@ onBeforeUnmount(() => {
         <div class="mt-2 text-2xl font-bold text-white">
           {{ overview.videoCount.toLocaleString() }}
         </div>
-        <div class="mt-1 text-[11px] text-zinc-500">支持 HTTP Range 秒播与转码</div>
+        <div class="mt-1 text-[11px] text-zinc-500">
+          另有 {{ overview.archiveCount }} 个待解压包
+        </div>
       </RouterLink>
 
       <RouterLink
-        to="/library"
+        to="/favorites"
         class="rounded-2xl border border-canvas-border bg-canvas-card p-4 transition hover:border-zinc-700"
       >
         <div class="flex items-center justify-between text-xs text-zinc-400">
-          <span>总容量 & 待解压</span>
-          <Archive class="h-4 w-4 text-amber-400" />
+          <span>精选与收藏</span>
+          <Heart class="h-4 w-4 text-rose-400" />
         </div>
         <div class="mt-2 text-2xl font-bold text-white">
-          {{ formatBytes(overview.totalSizeBytes) }}
+          {{ overview.favoriteMediaCount.toLocaleString() }}
         </div>
         <div class="mt-1 text-[11px] text-zinc-500">
-          {{ overview.archiveCount }} 个未解压归档包
+          {{ overview.favoriteAlbumCount }} 套作品 · {{ overview.favoriteCoserCount }} 位 Coser
         </div>
       </RouterLink>
     </section>
@@ -270,6 +355,96 @@ onBeforeUnmount(() => {
       </button>
     </section>
 
+    <!-- 继续上次浏览专区（有阅读中作品时自动出现） -->
+    <section
+      v-if="overview && overview.continueAlbums && overview.continueAlbums.length > 0"
+      class="mt-8"
+    >
+      <div class="mb-4 flex items-center justify-between">
+        <h2 class="inline-flex items-center gap-2 text-lg font-semibold text-white">
+          <BookOpen class="h-5 w-5 text-accent" />
+          继续上次浏览
+        </h2>
+        <RouterLink
+          :to="{ path: '/albums', query: { readStatus: '1', sort: 'last_read' } }"
+          class="inline-flex items-center gap-1 text-xs font-medium text-zinc-400 hover:text-accent"
+        >
+          全部阅读中
+          <ArrowRight class="h-3.5 w-3.5" />
+        </RouterLink>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 sm:gap-4">
+        <AlbumCard v-for="alb in overview.continueAlbums.slice(0, 6)" :key="alb.id" :album="alb" />
+      </div>
+    </section>
+
+    <!-- 随机神图探索流（随便看看） -->
+    <section v-if="randomFeed.length > 0" class="mt-8">
+      <div class="mb-4 flex items-center justify-between">
+        <div>
+          <h2 class="inline-flex items-center gap-2 text-lg font-semibold text-white">
+            <Sparkles class="h-5 w-5 text-amber-400" />
+            随机神图探索
+          </h2>
+        </div>
+
+        <button
+          type="button"
+          :disabled="loadingRandomFeed"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-card px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 disabled:opacity-50"
+          @click="refreshRandomFeed"
+        >
+          <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingRandomFeed }" />
+          换一批
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 sm:gap-4">
+        <div
+          v-for="(item, idx) in randomFeed"
+          :key="item.id"
+          class="group relative flex flex-col overflow-hidden rounded-2xl border border-canvas-border bg-canvas-card transition hover:-translate-y-0.5 hover:border-zinc-700"
+        >
+          <div
+            class="relative aspect-[3/4] w-full cursor-pointer overflow-hidden"
+            :style="{ backgroundColor: item.dominantColor || '#18181d' }"
+            @click="openRandomLightbox(idx)"
+          >
+            <img
+              :src="mediaThumbUrl(item.id)"
+              :alt="item.fileName"
+              loading="lazy"
+              class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+            />
+            <button
+              type="button"
+              class="absolute right-2 top-2 z-10 rounded-lg p-1.5 backdrop-blur-sm transition"
+              :class="
+                item.isFavorite
+                  ? 'bg-rose-500 text-white opacity-100'
+                  : 'bg-black/55 text-zinc-200 opacity-75 hover:bg-rose-500 hover:text-white'
+              "
+              title="收入单张精选墙"
+              @click.stop="handleToggleRandomItemFav(item)"
+            >
+              <Heart class="h-3.5 w-3.5" :class="{ 'fill-current': item.isFavorite }" />
+            </button>
+          </div>
+
+          <RouterLink
+            :to="`/albums/${item.albumId}`"
+            class="truncate px-3 py-2 text-[11px] text-zinc-400 hover:text-accent"
+            :title="`${item.coserName} · ${item.albumTitle}`"
+          >
+            <span class="font-medium text-zinc-200">{{ item.coserName }}</span>
+            <span class="mx-1 text-zinc-600">·</span>
+            <span>{{ item.albumTitle }}</span>
+          </RouterLink>
+        </div>
+      </div>
+    </section>
+
     <!-- 最近新增入库作品 -->
     <section v-if="overview && overview.recentAlbums.length > 0" class="mt-8">
       <div class="mb-4 flex items-center justify-between">
@@ -287,5 +462,14 @@ onBeforeUnmount(() => {
         <AlbumCard v-for="alb in overview.recentAlbums" :key="alb.id" :album="alb" />
       </div>
     </section>
+
+    <LightboxViewer
+      v-if="randomLightboxOpen"
+      :items="randomFeed"
+      :start-index="randomLightboxIdx"
+      album-title="随机神图探索"
+      :allow-switch-webtoon="false"
+      @close="randomLightboxOpen = false"
+    />
   </div>
 </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Search, X } from '@lucide/vue'
+import { Search, X, Heart } from '@lucide/vue'
 import { fetchCosers, type Coser } from '@/api/client'
 import CoserCard from '@/components/CoserCard.vue'
 
@@ -8,6 +8,7 @@ const cosers = ref<Coser[]>([])
 const loading = ref(true)
 const query = ref('')
 const sortBy = ref('code')
+const favoriteOnly = ref(false)
 
 const sortOptions = [
   { label: '编号顺序', value: 'code' },
@@ -25,6 +26,7 @@ async function loadCosers() {
     const res = await fetchCosers({
       q: query.value.trim() || undefined,
       sort: sortBy.value,
+      favoriteOnly: favoriteOnly.value,
     })
     cosers.value = res.items
   } finally {
@@ -32,7 +34,7 @@ async function loadCosers() {
   }
 }
 
-watch(sortBy, () => {
+watch([sortBy, favoriteOnly], () => {
   loadCosers()
 })
 
@@ -58,12 +60,12 @@ onBeforeUnmount(() => {
       <div>
         <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">Coser 馆</h1>
         <p class="mt-1 text-xs text-zinc-400 sm:text-sm">
-          共收录 <span class="font-semibold text-zinc-200">{{ cosers.length }}</span> 位 Coser / 摄影厂牌
+          共展示 <span class="font-semibold text-zinc-200">{{ cosers.length }}</span> 位 Coser / 摄影厂牌
         </p>
       </div>
 
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <div class="relative w-full sm:w-64">
+      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <div class="relative w-full sm:w-60">
           <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
           <input
             v-model="query"
@@ -80,6 +82,20 @@ onBeforeUnmount(() => {
             <X class="h-3.5 w-3.5" />
           </button>
         </div>
+
+        <button
+          type="button"
+          class="inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition"
+          :class="
+            favoriteOnly
+              ? 'border-rose-500/50 bg-rose-500/15 text-rose-400'
+              : 'border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600'
+          "
+          @click="favoriteOnly = !favoriteOnly"
+        >
+          <Heart class="h-3.5 w-3.5" :class="{ 'fill-current': favoriteOnly }" />
+          仅看收藏
+        </button>
 
         <div class="flex items-center gap-1 overflow-x-auto rounded-xl border border-canvas-border bg-canvas-card p-1">
           <button
