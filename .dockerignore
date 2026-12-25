@@ -1,0 +1,14 @@
+.git
+.worktrees
+web/node_modules
+web/dist
+web/.vite
+data
+cache
+tmp
+logs
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store

@@ -1,0 +1,29 @@
+services:
+  coshub:
+    image: local/coshub:latest
+    container_name: coshub
+    restart: unless-stopped
+    # 遵循绿联 NAS ugacl 权限铁律：使用 dengniSLM(1000):admin(10) 运行
+    user: "1000:10"
+    # 附加宿主机 video(44) 与 render(105) 组以使用 Intel 核显 VAAPI 硬件加速
+    group_add:
+      - "44"
+      - "105"
+    devices:
+      - /dev/dri:/dev/dri
+    ports:
+      - "${PORT:-8095}:8095"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - PORT=8095
+      - ENV=${ENV:-production}
+      - MEDIA_ROOT=/data/cosplay
+      - CACHE_ROOT=/app/cache
+      - DATABASE_URL=${DATABASE_URL}
+      - THUMB_WORKERS=${THUMB_WORKERS:-4}
+      - VAAPI_DEVICE=${VAAPI_DEVICE:-/dev/dri/renderD128}
+    volumes:
+      - ${HOST_MEDIA_ROOT:-/home/dengniSLM/Cosplay}:/data/cosplay
+      - ${HOST_CACHE_ROOT:-/volume1/Develop/coshub/cache}:/app/cache

@@ -1,0 +1,9 @@
+{
+  "name": "CosHub 私有写真画廊",
+  "short_name": "CosHub",
+  "description": "绿联 NAS 个人私有 Cosplay 写真与视频媒体库",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b"
+}

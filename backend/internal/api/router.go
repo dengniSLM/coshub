@@ -1,0 +1,175 @@
+package api
+
+import (
+	"encoding/json"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/dengniSLM/coshub/backend/internal/config"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+)
+
+// Server 封装 HTTP 路由与依赖组件
+type Server struct {
+	cfg       config.Config
+	logger    *slog.Logger
+	startedAt time.Time
+}
+
+// HealthResponse 定义健康检查返回结构
+type HealthResponse struct {
+	Status          string `json:"status"`
+	Service         string `json:"service"`
+	Version         string `json:"version"`
+	Env             string `json:"env"`
+	UptimeSec       int64  `json:"uptimeSec"`
+	MediaRoot       string `json:"mediaRoot"`
+	MediaRootExists bool   `json:"mediaRootExists"`
+	CacheRoot       string `json:"cacheRoot"`
+	CacheRootExists bool   `json:"cacheRootExists"`
+}
+
+// NewRouter 构建全局 Chi 路由器，挂载 API 与静态前端 SPA 处理器
+func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
+	srv := &Server{
+		cfg:       cfg,
+		logger:    logger,
+		startedAt: time.Now(),
+	}
+
+	r := chi.NewRouter()
+	r.Use(middleware.RealIP)
+	r.Use(middleware.RequestID)
+	r.Use(srv.accessLogMiddleware)
+	r.Use(middleware.Recoverer)
+	r.Use(srv.corsMiddleware)
+
+	r.Route("/api/v1", func(apiRouter chi.Router) {
+		apiRouter.Get("/health", srv.handleHealth)
+		apiRouter.NotFound(func(w http.ResponseWriter, req *http.Request) {
+			writeJSON(w, http.StatusNotFound, map[string]string{
+				"error": "接口路径不存在: " + req.URL.Path,
+			})
+		})
+	})
+
+	// 未知 /api/* 路径统一返回 JSON 404，防止落入前端 HTML 回退
+	r.HandleFunc("/api/*", func(w http.ResponseWriter, req *http.Request) {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "接口路径不存在: " + req.URL.Path,
+		})
+	})
+
+	// 托管前端 Vue 3 SPA 构建产物
+	r.NotFound(srv.spaHandler())
+
+	return r
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	resp := HealthResponse{
+		Status:          "ok",
+		Service:         "coshub",
+		Version:         s.cfg.Version,
+		Env:             s.cfg.Env,
+		UptimeSec:       int64(time.Since(s.startedAt).Seconds()),
+		MediaRoot:       s.cfg.MediaRoot,
+		MediaRootExists: dirExists(s.cfg.MediaRoot),
+		CacheRoot:       s.cfg.CacheRoot,
+		CacheRootExists: dirExists(s.cfg.CacheRoot),
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) spaHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet && req.Method != http.MethodHead {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{
+				"error": "不支持的请求方法",
+			})
+			return
+		}
+
+		indexFile := filepath.Join(s.cfg.WebDistDir, "index.html")
+		if _, err := os.Stat(indexFile); err != nil {
+			writeJSON(w, http.StatusOK, map[string]string{
+				"service": "coshub",
+				"message": "前端静态资源尚未构建，当前运行于纯 API 模式",
+			})
+			return
+		}
+
+		cleanPath := strings.TrimPrefix(path.Clean("/"+req.URL.Path), "/")
+		if cleanPath != "" {
+			targetPath := filepath.Join(s.cfg.WebDistDir, filepath.FromSlash(cleanPath))
+			if info, err := os.Stat(targetPath); err == nil && !info.IsDir() {
+				if strings.HasPrefix(cleanPath, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				http.ServeFile(w, req, targetPath)
+				return
+			}
+		}
+
+		// 前端 History 路由统一回退至 index.html
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFile(w, req, indexFile)
+	}
+}
+
+func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		start := time.Now()
+		ww := middleware.NewWrapResponseWriter(w, req.ProtoMajor)
+		next.ServeHTTP(ww, req)
+
+		// 静态资源 200/304 降噪为 Debug 级别
+		level := slog.LevelInfo
+		if strings.HasPrefix(req.URL.Path, "/assets/") && ww.Status() < 400 {
+			level = slog.LevelDebug
+		}
+		s.logger.Log(req.Context(), level, "http_request",
+			"method", req.Method,
+			"path", req.URL.Path,
+			"status", ww.Status(),
+			"bytes", ww.BytesWritten(),
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	})
+}
+
+func (s *Server) corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if s.cfg.Env == "development" {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			if req.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		next.ServeHTTP(w, req)
+	})
+}
+
+func dirExists(dirPath string) bool {
+	if dirPath == "" {
+		return false
+	}
+	info, err := os.Stat(dirPath)
+	return err == nil && info.Mode().Type() == fs.ModeDir
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
