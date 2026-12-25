@@ -1,4 +1,4 @@
-.PHONY: web-install web-build backend-test docker-build
+.PHONY: web-install web-build backend-test docker-build deploy-nas
 
 IMAGE_NAME ?= local/coshub:latest
 
@@ -13,3 +13,6 @@ backend-test:
 
 docker-build:
 	docker build --platform linux/amd64 -f deploy/Dockerfile -t $(IMAGE_NAME) .
+
+deploy-nas:
+	./deploy/scripts/deploy-nas.sh

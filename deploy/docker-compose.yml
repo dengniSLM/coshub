@@ -27,3 +27,9 @@ services:
     volumes:
       - ${HOST_MEDIA_ROOT:-/home/dengniSLM/Cosplay}:/data/cosplay
       - ${HOST_CACHE_ROOT:-/volume1/Develop/coshub/cache}:/app/cache
+    healthcheck:
+      test: ["CMD", "/app/coshub", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

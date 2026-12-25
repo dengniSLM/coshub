@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,7 +20,14 @@ import (
 )
 
 func main() {
+	healthCheckFlag := flag.Bool("healthcheck", false, "执行本地容器健康检查探针后退出")
+	flag.Parse()
+
 	cfg := config.Load()
+
+	if *healthCheckFlag {
+		os.Exit(runHealthProbe(cfg.Port))
+	}
 
 	logLevel := slog.LevelInfo
 	if cfg.Env == "development" {
@@ -98,4 +106,17 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("CosHub 服务已安全停止")
+}
+
+func runHealthProbe(port int) int {
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/v1/health", port))
+	if err != nil {
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return 0
+	}
+	return 1
 }
