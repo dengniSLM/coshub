@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 )
 
 // DefaultVersion 为应用默认语义版本号（可通过编译期 -ldflags -X 或环境变量 APP_VERSION 覆盖）
@@ -16,9 +17,10 @@ type Config struct {
 	CacheRoot    string
 	WebDistDir   string
 	DatabaseURL  string
-	ThumbWorkers int
-	VAAPIDevice  string
-	Version      string
+	ThumbWorkers            int
+	VAAPIDevice             string
+	Version                 string
+	DefaultArchivePasswords []string
 }
 
 // Load 从环境变量加载配置并提供安全的默认值
@@ -30,10 +32,33 @@ func Load() Config {
 		CacheRoot:    getEnv("CACHE_ROOT", "/app/cache"),
 		WebDistDir:   getEnv("WEB_DIST_DIR", "/app/web/dist"),
 		DatabaseURL:  getEnv("DATABASE_URL", ""),
-		ThumbWorkers: getEnvInt("THUMB_WORKERS", 4),
-		VAAPIDevice:  getEnv("VAAPI_DEVICE", "/dev/dri/renderD128"),
-		Version:      getEnv("APP_VERSION", DefaultVersion),
+		ThumbWorkers:            getEnvInt("THUMB_WORKERS", 4),
+		VAAPIDevice:             getEnv("VAAPI_DEVICE", "/dev/dri/renderD128"),
+		Version:                 getEnv("APP_VERSION", DefaultVersion),
+		DefaultArchivePasswords: parsePasswordList(os.Getenv("DEFAULT_ARCHIVE_PASSWORDS")),
 	}
+}
+
+func parsePasswordList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r'
+	})
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; !exists {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func getEnv(key, fallback string) string {
