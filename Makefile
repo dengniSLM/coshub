@@ -9,7 +9,7 @@ web-build:
 	cd web && pnpm run build
 
 backend-test:
-	cd backend && go test -v ./...
+	cd backend && go test -p 1 -v ./...
 
 docker-build:
 	docker build --platform linux/amd64 -f deploy/Dockerfile -t $(IMAGE_NAME) .

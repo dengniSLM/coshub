@@ -76,14 +76,28 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.pool.Ping(pingCtx)
 }
 
-// Migrate 按字典序幂等执行 migrations/*.sql
+// Migrate 按字典序幂等执行 migrations/*.sql（使用 PostgreSQL Advisory Lock 保证多进程并发安全）
 func (s *Store) Migrate(ctx context.Context) error {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("获取迁移连接失败: %w", err)
+	}
+	defer conn.Release()
+
+	const migrationLockID int64 = 80952026
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockID); err != nil {
+		return fmt.Errorf("获取数据库迁移锁失败: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrationLockID)
+	}()
+
 	const createTableSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version     TEXT PRIMARY KEY,
     applied_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );`
-	if _, err := s.pool.Exec(ctx, createTableSQL); err != nil {
+	if _, err := conn.Exec(ctx, createTableSQL); err != nil {
 		return fmt.Errorf("创建 schema_migrations 表失败: %w", err)
 	}
 
