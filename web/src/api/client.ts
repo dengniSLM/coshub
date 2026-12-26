@@ -289,6 +289,44 @@ export interface FavoriteMediaListResponse {
   total: number
 }
 
+export interface VideoListResponse {
+  items: MediaWithContext[]
+  total: number
+}
+
+export interface PhotoExif {
+  hasExif: boolean
+  cameraMake?: string
+  cameraModel?: string
+  lensModel?: string
+  software?: string
+  focalLength?: string
+  focalLength35mm?: string
+  aperture?: string
+  shutterSpeed?: string
+  iso?: number
+  exposureBias?: string
+  dateTimeOriginal?: string
+  colorSpace?: string
+  flash?: string
+}
+
+export interface MediaExifResponse {
+  mediaId: number
+  fileName: string
+  relPath: string
+  ext: string
+  mediaType: 'image' | 'video' | string
+  fileSizeBytes: number
+  width: number
+  height: number
+  megapixels?: string
+  durationSec?: number
+  videoCodec?: string
+  audioCodec?: string
+  exif: PhotoExif
+}
+
 export interface Playlist {
   id: number
   name: string
@@ -459,6 +497,31 @@ export function fetchAlbums(params?: {
 
 export function fetchAlbumDetail(id: number): Promise<AlbumDetail> {
   return requestJSON<AlbumDetail>(`/api/v1/albums/${id}`)
+}
+
+export function fetchVideos(params?: {
+  q?: string
+  coserId?: number
+  favoriteOnly?: boolean
+  duration?: '' | 'short' | 'medium' | 'long'
+  sort?: string
+  limit?: number
+  offset?: number
+}): Promise<VideoListResponse> {
+  const sp = new URLSearchParams()
+  if (params?.q) sp.set('q', params.q)
+  if (params?.coserId) sp.set('coserId', String(params.coserId))
+  if (params?.favoriteOnly) sp.set('favoriteOnly', 'true')
+  if (params?.duration) sp.set('duration', params.duration)
+  if (params?.sort) sp.set('sort', params.sort)
+  if (params?.limit) sp.set('limit', String(params.limit))
+  if (params?.offset) sp.set('offset', String(params.offset))
+  const qs = sp.toString()
+  return requestJSON<VideoListResponse>(`/api/v1/videos${qs ? `?${qs}` : ''}`)
+}
+
+export function fetchMediaExif(mediaId: number): Promise<MediaExifResponse> {
+  return requestJSON<MediaExifResponse>(`/api/v1/media/${mediaId}/exif`)
 }
 
 export function toggleAlbumFavorite(

@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Compass, Users, Images, Heart, HardDrive, Activity, Search } from '@lucide/vue'
+import {
+  ArrowLeft,
+  Compass,
+  Users,
+  Images,
+  Film,
+  Heart,
+  HardDrive,
+  Activity,
+  Search,
+} from '@lucide/vue'
 import { fetchHealth, type HealthStatus } from '@/api/client'
 import CommandPalette from '@/components/CommandPalette.vue'
 import { smartBack, useUiSyncStore } from '@/stores/uiSync'
@@ -18,15 +28,17 @@ const KEEP_ALIVE_VIEWS = [
   'CosersView',
   'CoserDetailView',
   'AlbumsView',
+  'VideosView',
   'FavoritesView',
 ]
 
 const navItems = [
-  { name: '探索', to: '/', matchPrefix: '/', exact: true, icon: Compass },
-  { name: 'Coser 馆', to: '/cosers', matchPrefix: '/cosers', exact: false, icon: Users },
-  { name: '作品库', to: '/albums', matchPrefix: '/albums', exact: false, icon: Images },
-  { name: '精选收藏', to: '/favorites', matchPrefix: '/favorites', exact: false, icon: Heart },
-  { name: '维护中心', to: '/library', matchPrefix: '/library', exact: false, icon: HardDrive },
+  { name: '探索', mobileName: '探索', to: '/', matchPrefix: '/', exact: true, icon: Compass },
+  { name: 'Coser 馆', mobileName: 'Coser', to: '/cosers', matchPrefix: '/cosers', exact: false, icon: Users },
+  { name: '作品库', mobileName: '作品', to: '/albums', matchPrefix: '/albums', exact: false, icon: Images },
+  { name: '视频馆', mobileName: '视频', to: '/videos', matchPrefix: '/videos', exact: false, icon: Film },
+  { name: '精选收藏', mobileName: '收藏', to: '/favorites', matchPrefix: '/favorites', exact: false, icon: Heart },
+  { name: '维护中心', mobileName: '维护', to: '/library', matchPrefix: '/library', exact: false, icon: HardDrive },
 ]
 
 // 二级详情页（图集详情与 Coser 个人主页）：移动端隐藏底部全局 Tab 栏，顶栏切换为常驻返回栏
@@ -228,17 +240,17 @@ onMounted(async () => {
       v-if="!isDetailRoute"
       class="pb-safe-nav fixed inset-x-0 bottom-0 z-30 border-t border-canvas-border bg-canvas-elevated/92 backdrop-blur-lg md:hidden"
     >
-      <div class="grid grid-cols-5">
+      <div class="grid grid-cols-6">
         <RouterLink
           v-for="item in navItems"
           :key="item.to"
           :to="item.to"
-          class="flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium transition-colors"
+          class="flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition-colors"
           :class="isNavActive(item) ? 'text-accent' : 'text-zinc-400'"
           @click="handleBottomTabClick(item)"
         >
-          <component :is="item.icon" class="h-5 w-5" />
-          <span>{{ item.name }}</span>
+          <component :is="item.icon" class="h-4 w-4 sm:h-5 sm:w-5" />
+          <span>{{ item.mobileName }}</span>
         </RouterLink>
       </div>
     </nav>

@@ -414,11 +414,11 @@ onBeforeUnmount(() => {
       </RouterLink>
 
       <RouterLink
-        :to="{ path: '/albums', query: { hasVideo: 'true' } }"
+        to="/videos"
         class="rounded-2xl border border-canvas-border bg-canvas-card p-4 transition hover:border-zinc-700"
       >
         <div class="flex items-center justify-between text-xs text-zinc-400">
-          <span>收录视频</span>
+          <span>视频馆</span>
           <Film class="h-4 w-4 text-emerald-400" />
         </div>
         <div class="mt-2 text-2xl font-bold text-white">

@@ -23,13 +23,18 @@ import {
   ExternalLink,
   Dices,
   FolderKanban,
+  Info,
+  Film,
+  X,
 } from '@lucide/vue'
 import {
+  fetchMediaExif,
   patchAlbum,
   patchCoser,
   toggleMediaFavorite,
   updateMediaProgress,
   type AdjacentAlbumSummary,
+  type MediaExifResponse,
   type MediaItem,
 } from '@/api/client'
 import PlaylistPickerModal from '@/components/PlaylistPickerModal.vue'
@@ -121,12 +126,29 @@ const showPlaylistPicker = ref(false)
 const toastMessage = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 
-// 视频播放回退转码与连播状态
+// 视频播放回退转码、时间轴精准寻址、AB 循环、选集与倍速手势状态
 const forceTranscode = ref(false)
 const autoPlayNextVideo = ref(true)
 const playbackRate = ref(1)
 const videoEl = ref<HTMLVideoElement | null>(null)
+const transcodeStartOffset = ref(0)
+const videoRelativeTime = ref(0)
+const scrubbingSec = ref<number | null>(null)
+const showEpisodeDrawer = ref(false)
+const abLoopA = ref<number | null>(null)
+const abLoopB = ref<number | null>(null)
+const tempSpeedBoost = ref(false)
 let lastSavedVideoSec = 0
+let videoHoldTimer: ReturnType<typeof setTimeout> | null = null
+let videoTouchStartX = 0
+let videoTouchStartY = 0
+let lastVideoTapAt = 0
+let lastVideoTapX = 0
+
+// 原片 EXIF 拍摄参数与物理规格面板状态
+const showExifPanel = ref(false)
+const exifLoading = ref(false)
+const exifCache = reactive<Record<number, MediaExifResponse>>({})
 
 // 手势追踪（统一支持单指触屏与桌面鼠标拖拽）
 type GestureAxis = 'none' | 'undetermined' | 'x' | 'y' | 'pan' | 'pinch'
@@ -268,11 +290,98 @@ const pullDownScale = computed(() => {
   return Math.max(0.82, 1 - pullDownY.value / 1100)
 })
 
+const isTranscodingStream = computed(() => {
+  const item = currentItem.value
+  if (!item || item.mediaType !== 'video') return false
+  return Boolean(item.needsTranscode || forceTranscode.value)
+})
+
+const knownVideoDuration = computed(() => {
+  const item = currentItem.value
+  if (!item || item.mediaType !== 'video') return 0
+  return Math.max(0, item.durationSec || 0)
+})
+
+const effectiveVideoTime = computed(() =>
+  Math.max(0, transcodeStartOffset.value + videoRelativeTime.value),
+)
+
+const displayTimelineSec = computed(() =>
+  scrubbingSec.value !== null ? scrubbingSec.value : effectiveVideoTime.value,
+)
+
 const currentVideoSrc = computed(() => {
   const item = currentItem.value
   if (!item || item.mediaType !== 'video') return ''
-  return mediaStreamUrl(item.id, forceTranscode.value)
+  return mediaStreamUrl(item.id, isTranscodingStream.value, transcodeStartOffset.value)
 })
+
+const videoEpisodes = computed(() =>
+  props.items
+    .map((item, idx) => ({ item, idx }))
+    .filter((entry) => entry.item.mediaType === 'video'),
+)
+
+const currentVideoEpisodeOrder = computed(() => {
+  const found = videoEpisodes.value.findIndex((entry) => entry.idx === currentIndex.value)
+  return found >= 0 ? found + 1 : 0
+})
+
+const abLoopLabel = computed(() => {
+  if (abLoopA.value !== null && abLoopB.value !== null) {
+    return `AB ${formatDuration(abLoopA.value)}-${formatDuration(abLoopB.value)}`
+  }
+  if (abLoopA.value !== null) {
+    return `A: ${formatDuration(abLoopA.value)} (设B)`
+  }
+  return 'AB 循环'
+})
+
+const currentExifData = computed<MediaExifResponse | null>(() => {
+  const item = currentItem.value
+  if (!item) return null
+  return exifCache[item.id] ?? null
+})
+
+async function loadExifForCurrent() {
+  const item = currentItem.value
+  if (!item || exifCache[item.id]) return
+  exifLoading.value = true
+  try {
+    exifCache[item.id] = await fetchMediaExif(item.id)
+  } catch {
+    // ignore exif fetch failure
+  } finally {
+    exifLoading.value = false
+  }
+}
+
+function toggleExifPanel() {
+  showExifPanel.value = !showExifPanel.value
+  if (showExifPanel.value) {
+    loadExifForCurrent()
+  }
+}
+
+function prepareVideoSessionForCurrent() {
+  videoRelativeTime.value = 0
+  scrubbingSec.value = null
+  abLoopA.value = null
+  abLoopB.value = null
+  clearVideoHoldSpeed()
+  const item = currentItem.value
+  if (
+    item &&
+    item.mediaType === 'video' &&
+    item.needsTranscode &&
+    item.lastPositionSec > 2 &&
+    (!item.durationSec || item.lastPositionSec < item.durationSec - 3)
+  ) {
+    transcodeStartOffset.value = Number(item.lastPositionSec.toFixed(2))
+  } else {
+    transcodeStartOffset.value = 0
+  }
+}
 
 function mediaImageSrc(item: MediaItem, isActiveSlide: boolean): string {
   if (item.mediaType !== 'image') return mediaThumbUrl(item.id)
@@ -497,6 +606,10 @@ watch(currentIndex, (idx) => {
   useOriginal.value = false
   forceTranscode.value = false
   lastSavedVideoSec = 0
+  prepareVideoSessionForCurrent()
+  if (showExifPanel.value) {
+    loadExifForCurrent()
+  }
   preloadNeighbors(idx)
   scrollFilmstripToActive()
   emitEffectivePageProgress(idx)
@@ -877,9 +990,159 @@ function onVideoLoadedMetadata() {
   const item = currentItem.value
   const el = videoEl.value
   if (!item || !el) return
+  if (isTranscodingStream.value) {
+    if (transcodeStartOffset.value > 2) {
+      showToast(`已从上次进度 ${formatDuration(transcodeStartOffset.value)} 继续转码播放`)
+    }
+    return
+  }
   if (item.lastPositionSec > 2 && (!el.duration || item.lastPositionSec < el.duration - 3)) {
     el.currentTime = item.lastPositionSec
+    videoRelativeTime.value = item.lastPositionSec
     showToast(`已从上次进度 ${formatDuration(item.lastPositionSec)} 继续播放`)
+  }
+}
+
+function seekVideoTo(targetAbsSec: number) {
+  const item = currentItem.value
+  if (!item || item.mediaType !== 'video') return
+  const maxDur = knownVideoDuration.value || videoEl.value?.duration || 0
+  let clamped = Math.max(0, targetAbsSec)
+  if (maxDur > 1) {
+    clamped = Math.min(maxDur - 0.4, clamped)
+  }
+
+  if (isTranscodingStream.value) {
+    videoRelativeTime.value = 0
+    scrubbingSec.value = null
+    transcodeStartOffset.value = Number(clamped.toFixed(2))
+    item.lastPositionSec = clamped
+    lastSavedVideoSec = clamped
+    updateMediaProgress(item.id, clamped).catch(() => {})
+    return
+  }
+
+  if (videoEl.value) {
+    videoEl.value.currentTime = clamped
+    videoRelativeTime.value = clamped
+  }
+}
+
+function seekVideoBy(deltaSec: number) {
+  seekVideoTo(effectiveVideoTime.value + deltaSec)
+}
+
+function onTranscodeTimelineInput(val: number) {
+  scrubbingSec.value = val
+}
+
+function onTranscodeTimelineCommit(val: number) {
+  scrubbingSec.value = null
+  seekVideoTo(val)
+}
+
+function toggleManualTranscode() {
+  const resumeAt = effectiveVideoTime.value
+  forceTranscode.value = !forceTranscode.value
+  videoRelativeTime.value = 0
+  if (forceTranscode.value && resumeAt > 1) {
+    transcodeStartOffset.value = Number(resumeAt.toFixed(2))
+  } else {
+    transcodeStartOffset.value = 0
+  }
+}
+
+function cycleAbLoop() {
+  const cur = effectiveVideoTime.value
+  if (abLoopA.value === null) {
+    abLoopA.value = cur
+    showToast(`已设循环起点 A：${formatDuration(cur)}（再点一次设终点 B）`)
+  } else if (abLoopB.value === null) {
+    if (cur <= abLoopA.value + 0.5) {
+      abLoopA.value = null
+      showToast('终点需晚于起点，已重置 AB 循环')
+      return
+    }
+    abLoopB.value = cur
+    showToast(`已开启 AB 区间循环：${formatDuration(abLoopA.value)} ~ ${formatDuration(cur)}`)
+  } else {
+    abLoopA.value = null
+    abLoopB.value = null
+    showToast('已关闭 AB 区间循环')
+  }
+}
+
+function clearVideoHoldSpeed() {
+  if (videoHoldTimer) {
+    clearTimeout(videoHoldTimer)
+    videoHoldTimer = null
+  }
+  if (tempSpeedBoost.value) {
+    tempSpeedBoost.value = false
+    if (videoEl.value) {
+      videoEl.value.playbackRate = playbackRate.value
+    }
+  }
+}
+
+function onVideoStageTouchStart(e: TouchEvent) {
+  if (e.touches.length !== 1) {
+    clearVideoHoldSpeed()
+    return
+  }
+  const t = e.touches[0]
+  videoTouchStartX = t.clientX
+  videoTouchStartY = t.clientY
+
+  // 检测左右侧双击快退/快进 10 秒（避开底部 56px 原生控制栏）
+  const target = e.currentTarget as HTMLElement | null
+  if (target) {
+    const rect = target.getBoundingClientRect()
+    if (t.clientY < rect.bottom - 56) {
+      const now = Date.now()
+      if (now - lastVideoTapAt < 280 && Math.abs(t.clientX - lastVideoTapX) < 48) {
+        const relX = (t.clientX - rect.left) / Math.max(1, rect.width)
+        if (relX < 0.36) {
+          e.preventDefault()
+          seekVideoBy(-10)
+          showToast('⏪ 快退 10 秒')
+          lastVideoTapAt = 0
+          return
+        }
+        if (relX > 0.64) {
+          e.preventDefault()
+          seekVideoBy(10)
+          showToast('⏩ 快进 10 秒')
+          lastVideoTapAt = 0
+          return
+        }
+      }
+      lastVideoTapAt = now
+      lastVideoTapX = t.clientX
+    }
+  }
+
+  // 长按 380ms 触发临时 2.0x 倍速播放，松手即恢复
+  if (videoHoldTimer) clearTimeout(videoHoldTimer)
+  videoHoldTimer = setTimeout(() => {
+    if (videoEl.value && !videoEl.value.paused) {
+      tempSpeedBoost.value = true
+      videoEl.value.playbackRate = 2.0
+    }
+  }, 380)
+}
+
+function onVideoStageTouchMove(e: TouchEvent) {
+  if (e.touches.length !== 1) {
+    clearVideoHoldSpeed()
+    return
+  }
+  const t = e.touches[0]
+  if (Math.hypot(t.clientX - videoTouchStartX, t.clientY - videoTouchStartY) > 14) {
+    if (videoHoldTimer) {
+      clearTimeout(videoHoldTimer)
+      videoHoldTimer = null
+    }
   }
 }
 
@@ -887,10 +1150,18 @@ function onVideoTimeUpdate() {
   const item = currentItem.value
   const el = videoEl.value
   if (!item || !el) return
-  if (Math.abs(el.currentTime - lastSavedVideoSec) >= 5) {
-    lastSavedVideoSec = el.currentTime
-    item.lastPositionSec = el.currentTime
-    updateMediaProgress(item.id, el.currentTime).catch(() => {})
+  videoRelativeTime.value = el.currentTime
+  const absSec = transcodeStartOffset.value + el.currentTime
+
+  if (abLoopA.value !== null && abLoopB.value !== null && absSec >= abLoopB.value) {
+    seekVideoTo(abLoopA.value)
+    return
+  }
+
+  if (Math.abs(absSec - lastSavedVideoSec) >= 5) {
+    lastSavedVideoSec = absSec
+    item.lastPositionSec = absSec
+    updateMediaProgress(item.id, absSec).catch(() => {})
   }
 }
 
@@ -898,14 +1169,23 @@ function flushCurrentVideoProgress() {
   const item = currentItem.value
   const el = videoEl.value
   if (!item || item.mediaType !== 'video' || !el) return
-  if (el.currentTime > 1) {
-    item.lastPositionSec = el.currentTime
-    updateMediaProgress(item.id, el.currentTime).catch(() => {})
+  const absSec = transcodeStartOffset.value + el.currentTime
+  if (absSec > 1) {
+    item.lastPositionSec = absSec
+    updateMediaProgress(item.id, absSec).catch(() => {})
   }
 }
 
 function handleVideoError() {
   if (!forceTranscode.value) {
+    const item = currentItem.value
+    if (
+      item &&
+      item.lastPositionSec > 2 &&
+      (!item.durationSec || item.lastPositionSec < item.durationSec - 3)
+    ) {
+      transcodeStartOffset.value = Number(item.lastPositionSec.toFixed(2))
+    }
     forceTranscode.value = true
   }
 }
@@ -938,14 +1218,32 @@ function onKeyDown(e: KeyboardEvent) {
       emit('close')
       break
     case 'ArrowLeft':
+      if (currentItem.value?.mediaType === 'image') {
+        prev()
+      } else if (currentItem.value?.mediaType === 'video') {
+        e.preventDefault()
+        seekVideoBy(-5)
+      }
+      break
     case 'a':
     case 'A':
       if (currentItem.value?.mediaType === 'image') prev()
       break
     case 'ArrowRight':
+      if (currentItem.value?.mediaType === 'image') {
+        next()
+      } else if (currentItem.value?.mediaType === 'video') {
+        e.preventDefault()
+        seekVideoBy(5)
+      }
+      break
     case 'd':
     case 'D':
       if (currentItem.value?.mediaType === 'image') next()
+      break
+    case 'i':
+    case 'I':
+      toggleExifPanel()
       break
     case 's':
     case 'S':
@@ -981,6 +1279,13 @@ function onKeyDown(e: KeyboardEvent) {
       if (currentItem.value?.mediaType === 'image') {
         e.preventDefault()
         toggleSlideshow()
+      } else if (currentItem.value?.mediaType === 'video' && videoEl.value) {
+        e.preventDefault()
+        if (videoEl.value.paused) {
+          videoEl.value.play().catch(() => {})
+        } else {
+          videoEl.value.pause()
+        }
       }
       break
   }
@@ -1004,12 +1309,14 @@ onMounted(() => {
     stageResizeObserver.observe(stageRef.value)
   }
 
+  prepareVideoSessionForCurrent()
   preloadNeighbors(currentIndex.value)
   scrollFilmstripToActive()
   emitEffectivePageProgress(currentIndex.value)
 })
 
 onBeforeUnmount(() => {
+  clearVideoHoldSpeed()
   if (trackAnimTimer) clearTimeout(trackAnimTimer)
   if (wheelResetTimer) clearTimeout(wheelResetTimer)
   stageResizeObserver?.disconnect()
@@ -1245,6 +1552,36 @@ onBeforeUnmount(() => {
 
         <!-- 视频专属工具 -->
         <template v-else>
+          <button
+            v-if="videoEpisodes.length > 1"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
+            :class="
+              showEpisodeDrawer
+                ? 'border-accent bg-accent/20 text-accent'
+                : 'border-white/15 bg-white/10 text-zinc-200 hover:bg-white/20'
+            "
+            title="同套/当前列表视频选集切换"
+            @click="showEpisodeDrawer = !showEpisodeDrawer"
+          >
+            <Film class="h-3.5 w-3.5" />
+            <span>选集 {{ currentVideoEpisodeOrder }}/{{ videoEpisodes.length }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="hidden rounded-xl border px-2.5 py-1.5 text-xs font-medium transition sm:inline-flex"
+            :class="
+              abLoopA !== null
+                ? 'border-amber-400 bg-amber-400/20 text-amber-300'
+                : 'border-white/15 bg-white/5 text-zinc-300 hover:bg-white/15'
+            "
+            title="设置 AB 区间循环播放"
+            @click="cycleAbLoop"
+          >
+            {{ abLoopLabel }}
+          </button>
+
           <select
             :value="playbackRate"
             class="rounded-xl border border-white/15 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 outline-none"
@@ -1261,16 +1598,30 @@ onBeforeUnmount(() => {
             type="button"
             class="rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
             :class="
-              forceTranscode
+              isTranscodingStream
                 ? 'border-emerald-400 bg-emerald-400/20 text-emerald-300'
                 : 'border-white/15 bg-white/5 text-zinc-300 hover:bg-white/15'
             "
             title="兼容转码模式"
-            @click="forceTranscode = !forceTranscode"
+            @click="toggleManualTranscode"
           >
-            {{ forceTranscode ? 'FFmpeg 转码' : '原码直出' }}
+            {{ isTranscodingStream ? 'FFmpeg 转码' : '原码直出' }}
           </button>
         </template>
+
+        <button
+          type="button"
+          class="rounded-xl border p-2 transition"
+          :class="
+            showExifPanel
+              ? 'border-accent bg-accent/20 text-accent'
+              : 'border-transparent bg-white/10 text-zinc-300 hover:bg-white/20 hover:text-white'
+          "
+          title="查看相机 EXIF 拍摄参数与文件详情 (快捷键 I)"
+          @click="toggleExifPanel"
+        >
+          <Info class="h-4 w-4" />
+        </button>
 
         <a
           :href="mediaOriginalUrl(currentItem.id, true)"
@@ -1433,37 +1784,143 @@ onBeforeUnmount(() => {
             />
           </template>
 
-          <!-- 模式 C：视频槽位（仅当前激活面板挂载真实播放器，相邻槽位渲染海报预览图以支持丝滑滑入） -->
+          <!-- 模式 C：视频槽位（支持转码时间轴精准拖拽寻址、选集抽屉、AB 循环与触屏长按 2x 倍速/双击快进） -->
           <template v-else-if="slide.item.mediaType === 'video'">
             <div
               v-if="slide.offset === 0"
-              class="flex h-full w-full max-w-5xl flex-col items-center justify-center px-2 py-4"
+              class="relative flex h-full w-full max-w-5xl flex-col items-center justify-center px-2 py-3"
+              @touchstart="onVideoStageTouchStart"
+              @touchmove="onVideoStageTouchMove"
+              @touchend="clearVideoHoldSpeed"
+              @touchcancel="clearVideoHoldSpeed"
             >
+              <!-- 长按 2x 倍速动效浮标 -->
+              <div
+                v-if="tempSpeedBoost"
+                class="pointer-events-none absolute top-6 z-30 inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-black/80 px-3.5 py-1 text-xs font-semibold text-amber-300 shadow-lg backdrop-blur-md"
+              >
+                <Play class="h-3.5 w-3.5 fill-current" />
+                <span>2.0x 倍速快进中</span>
+              </div>
+
               <video
                 ref="videoEl"
-                :key="`${slide.item.id}-${forceTranscode}`"
+                :key="`${slide.item.id}-${isTranscodingStream}-${transcodeStartOffset}`"
                 :src="currentVideoSrc"
                 :poster="mediaThumbUrl(slide.item.id)"
                 controls
                 autoplay
                 playsinline
-                class="max-h-[76vh] w-full rounded-xl bg-black shadow-2xl"
+                class="max-h-[68vh] w-full rounded-xl bg-black shadow-2xl"
                 @loadedmetadata="onVideoLoadedMetadata"
                 @timeupdate="onVideoTimeUpdate"
                 @pause="flushCurrentVideoProgress"
                 @error="handleVideoError"
                 @ended="handleVideoEnded"
               />
-              <div class="mt-2.5 flex flex-wrap items-center justify-center gap-4 text-xs text-zinc-400">
-                <span>{{ slide.item.fileName }}</span>
+
+              <!-- FFmpeg 转码流专属可拖拽精准时间轴（解决实时 fMP4 转码流原生进度条无法拖拽与无总时长痛点） -->
+              <div
+                v-if="isTranscodingStream && knownVideoDuration > 0"
+                class="mt-2 flex w-full items-center gap-2.5 rounded-xl border border-emerald-500/25 bg-zinc-950/90 px-3 py-2 text-xs backdrop-blur-md"
+                @mousedown.stop
+                @touchstart.stop
+                @touchmove.stop
+                @touchend.stop
+              >
+                <span class="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                  转码寻址
+                </span>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-lg bg-white/10 px-2 py-0.5 font-mono text-[11px] text-zinc-200 hover:bg-white/20"
+                  @click="seekVideoBy(-10)"
+                >
+                  -10s
+                </button>
+                <span class="shrink-0 font-mono text-[11px] text-white">
+                  {{ formatDuration(displayTimelineSec) }}
+                </span>
+                <input
+                  type="range"
+                  :min="0"
+                  :max="Math.max(1, Math.floor(knownVideoDuration))"
+                  :value="Math.floor(displayTimelineSec)"
+                  class="h-5 flex-1 cursor-pointer accent-emerald-400"
+                  @input="onTranscodeTimelineInput(Number(($event.target as HTMLInputElement).value))"
+                  @change="onTranscodeTimelineCommit(Number(($event.target as HTMLInputElement).value))"
+                />
+                <span class="shrink-0 font-mono text-[11px] text-zinc-400">
+                  {{ formatDuration(knownVideoDuration) }}
+                </span>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-lg bg-white/10 px-2 py-0.5 font-mono text-[11px] text-zinc-200 hover:bg-white/20"
+                  @click="seekVideoBy(10)"
+                >
+                  +10s
+                </button>
+              </div>
+
+              <!-- 同套 / 当前播放队列多视频选集抽屉 -->
+              <div
+                v-if="showEpisodeDrawer && videoEpisodes.length > 1"
+                class="smooth-x-scroll mt-2 flex w-full items-center gap-2 overflow-x-auto rounded-xl border border-white/10 bg-zinc-950/90 p-2 backdrop-blur-md"
+                @mousedown.stop
+                @touchstart.stop
+                @touchmove.stop
+              >
+                <button
+                  v-for="(ep, epIdx) in videoEpisodes"
+                  :key="ep.item.id"
+                  type="button"
+                  class="flex w-44 shrink-0 items-center gap-2 rounded-lg border p-1.5 text-left transition"
+                  :class="
+                    ep.idx === currentIndex
+                      ? 'border-accent bg-accent/20 text-white'
+                      : 'border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10'
+                  "
+                  @click="goTo(ep.idx)"
+                >
+                  <img
+                    :src="mediaThumbUrl(ep.item.id)"
+                    :alt="ep.item.fileName"
+                    loading="lazy"
+                    class="h-10 w-14 shrink-0 rounded object-cover"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-[11px] font-medium">
+                      P{{ epIdx + 1 }} · {{ ep.item.fileName }}
+                    </div>
+                    <div class="mt-0.5 font-mono text-[10px] text-emerald-300">
+                      {{ ep.item.durationSec ? formatDuration(ep.item.durationSec) : 'VIDEO' }}
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              <div class="mt-2 flex flex-wrap items-center justify-center gap-3 text-xs text-zinc-400">
+                <span class="max-w-xs truncate">{{ slide.item.fileName }}</span>
                 <span>{{ formatBytes(slide.item.fileSizeBytes) }}</span>
+                <button
+                  type="button"
+                  class="rounded-lg border px-2 py-0.5 text-[11px] sm:hidden"
+                  :class="
+                    abLoopA !== null
+                      ? 'border-amber-400 bg-amber-400/20 text-amber-300'
+                      : 'border-white/15 bg-white/5 text-zinc-300'
+                  "
+                  @click.stop="cycleAbLoop"
+                >
+                  {{ abLoopLabel }}
+                </button>
                 <label class="inline-flex cursor-pointer items-center gap-1.5 text-zinc-300">
                   <input
                     v-model="autoPlayNextVideo"
                     type="checkbox"
                     class="rounded border-zinc-600 bg-zinc-800 text-accent focus:ring-0"
                   />
-                  自动连播同套下一个视频
+                  自动连播下一个视频
                 </label>
               </div>
             </div>
@@ -1485,6 +1942,146 @@ onBeforeUnmount(() => {
           </template>
         </div>
       </div>
+
+      <!-- 原片相机 EXIF 拍摄参数与物理规格浮层（快捷键 I） -->
+      <aside
+        v-if="showExifPanel && currentItem"
+        class="absolute inset-x-3 bottom-16 z-30 max-h-[62vh] overflow-y-auto rounded-2xl border border-white/15 bg-zinc-950/92 p-4 text-xs shadow-2xl backdrop-blur-md sm:bottom-auto sm:left-auto sm:right-4 sm:top-4 sm:w-80"
+        @click.stop
+        @mousedown.stop
+        @touchstart.stop
+        @wheel.stop
+      >
+        <div class="flex items-center justify-between border-b border-white/10 pb-2.5">
+          <span class="font-semibold text-white">拍摄参数与文件规格</span>
+          <button
+            type="button"
+            class="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+            @click="showExifPanel = false"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <div v-if="exifLoading && !currentExifData" class="py-6 text-center text-zinc-500">
+          正在读取原片头部信息...
+        </div>
+
+        <div v-else class="mt-3 space-y-3.5">
+          <!-- 相机与镜头信息 -->
+          <div v-if="currentExifData?.exif.hasExif" class="space-y-2.5">
+            <div v-if="currentExifData.exif.cameraMake || currentExifData.exif.cameraModel">
+              <div class="text-[11px] text-zinc-500">相机机身</div>
+              <div class="mt-0.5 font-medium text-white">
+                {{
+                  [currentExifData.exif.cameraMake, currentExifData.exif.cameraModel]
+                    .filter(Boolean)
+                    .join(' ')
+                }}
+              </div>
+            </div>
+
+            <div v-if="currentExifData.exif.lensModel">
+              <div class="text-[11px] text-zinc-500">镜头型号</div>
+              <div class="mt-0.5 font-medium text-zinc-100">{{ currentExifData.exif.lensModel }}</div>
+            </div>
+
+            <!-- 曝光四要素宫格 -->
+            <div
+              v-if="
+                currentExifData.exif.focalLength ||
+                currentExifData.exif.aperture ||
+                currentExifData.exif.shutterSpeed ||
+                currentExifData.exif.iso
+              "
+              class="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-white/5 p-2.5 font-mono"
+            >
+              <div v-if="currentExifData.exif.focalLength">
+                <div class="font-sans text-[10px] text-zinc-500">焦距</div>
+                <div class="text-white">
+                  {{ currentExifData.exif.focalLength }}
+                  <span v-if="currentExifData.exif.focalLength35mm" class="text-[10px] text-zinc-400">
+                    ({{ currentExifData.exif.focalLength35mm }})
+                  </span>
+                </div>
+              </div>
+              <div v-if="currentExifData.exif.aperture">
+                <div class="font-sans text-[10px] text-zinc-500">光圈</div>
+                <div class="text-amber-300">{{ currentExifData.exif.aperture }}</div>
+              </div>
+              <div v-if="currentExifData.exif.shutterSpeed">
+                <div class="font-sans text-[10px] text-zinc-500">快门</div>
+                <div class="text-sky-300">{{ currentExifData.exif.shutterSpeed }}</div>
+              </div>
+              <div v-if="currentExifData.exif.iso">
+                <div class="font-sans text-[10px] text-zinc-500">感光度</div>
+                <div class="text-emerald-300">ISO {{ currentExifData.exif.iso }}</div>
+              </div>
+            </div>
+
+            <div class="space-y-1 text-[11px] text-zinc-400">
+              <div v-if="currentExifData.exif.exposureBias" class="flex justify-between">
+                <span>曝光补偿</span>
+                <span class="font-mono text-zinc-200">{{ currentExifData.exif.exposureBias }}</span>
+              </div>
+              <div v-if="currentExifData.exif.colorSpace" class="flex justify-between">
+                <span>色彩空间</span>
+                <span class="text-zinc-200">{{ currentExifData.exif.colorSpace }}</span>
+              </div>
+              <div v-if="currentExifData.exif.flash" class="flex justify-between">
+                <span>闪光灯</span>
+                <span class="text-zinc-200">{{ currentExifData.exif.flash }}</span>
+              </div>
+              <div v-if="currentExifData.exif.software" class="flex justify-between gap-2">
+                <span class="shrink-0">后期软件</span>
+                <span class="truncate text-zinc-200">{{ currentExifData.exif.software }}</span>
+              </div>
+              <div v-if="currentExifData.exif.dateTimeOriginal" class="flex justify-between">
+                <span>拍摄时间</span>
+                <span class="font-mono text-zinc-200">{{ currentExifData.exif.dateTimeOriginal }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-else-if="currentItem.mediaType === 'image' && currentExifData"
+            class="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[11px] text-zinc-400"
+          >
+            该图片已剥离或未包含相机 EXIF 拍摄参数
+          </div>
+
+          <!-- 物理文件与编码规格 -->
+          <div class="space-y-1.5 border-t border-white/10 pt-2.5 text-[11px] text-zinc-400">
+            <div class="flex justify-between">
+              <span>分辨率</span>
+              <span class="font-mono text-zinc-200">
+                {{ currentItem.width && currentItem.height ? `${currentItem.width} × ${currentItem.height}` : '未知' }}
+                <template v-if="currentExifData?.megapixels">
+                  · {{ currentExifData.megapixels }}
+                </template>
+              </span>
+            </div>
+            <div class="flex justify-between">
+              <span>文件大小</span>
+              <span class="font-mono text-zinc-200">
+                {{ formatBytes(currentItem.fileSizeBytes) }} ({{ currentItem.ext.toUpperCase() }})
+              </span>
+            </div>
+            <div v-if="currentItem.mediaType === 'video'" class="flex justify-between">
+              <span>音视频编码</span>
+              <span class="font-mono uppercase text-emerald-300">
+                {{ [currentItem.videoCodec, currentItem.audioCodec].filter(Boolean).join(' / ') || '未知' }}
+              </span>
+            </div>
+            <div>
+              <div class="text-zinc-500">源相对路径</div>
+              <div class="mt-0.5 break-all rounded-lg bg-black/50 p-2 font-mono text-[10px] text-zinc-300">
+                {{ currentItem.relPath }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
 
       <!-- 末页无缝衔接浮层胶囊：翻到最后一张时自动浮现，一键连看下一期或随机下一套 -->
       <div

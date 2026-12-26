@@ -5,6 +5,7 @@ import CosersView from '@/views/CosersView.vue'
 import CoserDetailView from '@/views/CoserDetailView.vue'
 import AlbumsView from '@/views/AlbumsView.vue'
 import AlbumDetailView from '@/views/AlbumDetailView.vue'
+import VideosView from '@/views/VideosView.vue'
 import FavoritesView from '@/views/FavoritesView.vue'
 import LibraryView from '@/views/LibraryView.vue'
 
@@ -14,7 +15,7 @@ if (typeof window !== 'undefined' && 'scrollRestoration' in window.history) {
 }
 
 // 一级底部 Tab 路径集合（跨 Tab 切换时同样记忆各自浏览位置）
-const PRIMARY_TAB_PATHS = new Set(['/', '/cosers', '/albums', '/favorites'])
+const PRIMARY_TAB_PATHS = new Set(['/', '/cosers', '/albums', '/videos', '/favorites'])
 
 // 按浏览器历史记录唯一 key 记录的精确 scrollY（完美支持多层详情嵌套后逐级返回）
 const historyScrollMap = new Map<string, number>()
@@ -104,6 +105,11 @@ const router = createRouter({
       path: '/albums/:id',
       name: 'album-detail',
       component: AlbumDetailView,
+    },
+    {
+      path: '/videos',
+      name: 'videos',
+      component: VideosView,
     },
     {
       path: '/favorites',
