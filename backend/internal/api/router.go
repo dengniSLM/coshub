@@ -82,6 +82,7 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Get("/health", srv.handleHealth)
 
 		apiRouter.Get("/explore/overview", srv.handleExploreOverview)
+		apiRouter.Get("/explore/themes", srv.handleExploreThemes)
 		apiRouter.Get("/explore/search", srv.handleGlobalSearch)
 		apiRouter.Get("/explore/random-album", srv.handleRandomAlbum)
 		apiRouter.Get("/explore/random-media", srv.handleRandomMedia)

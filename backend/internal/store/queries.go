@@ -302,8 +302,12 @@ LIMIT $%d OFFSET $%d`, whereClause, orderClause, limitIdx, offsetIdx)
 		}
 		items = append(items, a)
 	}
+	if err := rows.Err(); err != nil {
+		return AlbumListResult{}, err
+	}
 
-	return AlbumListResult{Items: items, Total: total}, rows.Err()
+	s.attachAlbumPreviewMediaIDs(ctx, items)
+	return AlbumListResult{Items: items, Total: total}, nil
 }
 
 // GetAlbumDetail 查询套图详情、子分组及按自然排序返回的全量媒体项

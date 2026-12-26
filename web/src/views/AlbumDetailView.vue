@@ -354,6 +354,7 @@ async function submitEdit() {
       issueCode: album.value.issueCode,
       isManualOverride: album.value.isManualOverride,
     })
+    uiSyncStore.invalidateThemesCache()
     syncMobileHeader()
     showEditModal.value = false
   } finally {

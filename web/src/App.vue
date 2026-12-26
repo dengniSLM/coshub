@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Compass, Users, Images, Heart, HardDrive, Activity } from '@lucide/vue'
+import { ArrowLeft, Compass, Users, Images, Heart, HardDrive, Activity, Search } from '@lucide/vue'
 import { fetchHealth, type HealthStatus } from '@/api/client'
+import CommandPalette from '@/components/CommandPalette.vue'
 import { smartBack, useUiSyncStore } from '@/stores/uiSync'
 
 const route = useRoute()
@@ -78,6 +79,23 @@ onMounted(async () => {
         </div>
       </div>
 
+      <div class="px-3 pt-3">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between rounded-xl border border-canvas-border bg-canvas-card px-3 py-2 text-xs text-zinc-400 transition hover:border-accent/60 hover:text-zinc-100"
+          title="打开全局快搜命令面板 (Cmd/Ctrl + K)"
+          @click="uiSyncStore.openCommandPalette()"
+        >
+          <span class="inline-flex items-center gap-2">
+            <Search class="h-3.5 w-3.5 text-accent" />
+            <span>全局快搜...</span>
+          </span>
+          <kbd class="rounded border border-zinc-700 bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+            ⌘K
+          </kbd>
+        </button>
+      </div>
+
       <nav class="flex-1 space-y-1 p-3">
         <RouterLink
           v-for="item in navItems"
@@ -143,16 +161,27 @@ onMounted(async () => {
           </span>
         </button>
 
-        <RouterLink
-          to="/"
-          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-canvas-border bg-canvas-card text-zinc-300 transition hover:text-white active:scale-95"
-          title="回到探索首页"
-        >
-          <Compass class="h-4 w-4" />
-        </RouterLink>
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-canvas-border bg-canvas-card text-zinc-300 transition hover:text-white active:scale-95"
+            title="全局快搜"
+            @click="uiSyncStore.openCommandPalette()"
+          >
+            <Search class="h-4 w-4" />
+          </button>
+
+          <RouterLink
+            to="/"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-canvas-border bg-canvas-card text-zinc-300 transition hover:text-white active:scale-95"
+            title="回到探索首页"
+          >
+            <Compass class="h-4 w-4" />
+          </RouterLink>
+        </div>
       </div>
 
-      <!-- 一级主视图形态：品牌标识 + 后端在线状态 -->
+      <!-- 一级主视图形态：品牌标识 + 快搜按钮 + 后端在线状态 -->
       <div v-else class="flex min-h-[2.25rem] items-center justify-between px-1">
         <div class="flex items-center gap-2.5">
           <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-sm font-bold text-white">
@@ -160,15 +189,25 @@ onMounted(async () => {
           </div>
           <span class="text-sm font-semibold text-white">CosHub</span>
         </div>
-        <span
-          class="inline-flex items-center gap-1.5 rounded-full border border-canvas-border bg-canvas-card px-2.5 py-0.5 text-[11px] text-zinc-400"
-        >
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-full border border-canvas-border bg-canvas-card px-2.5 py-1 text-[11px] text-zinc-300 active:scale-95"
+            @click="uiSyncStore.openCommandPalette()"
+          >
+            <Search class="h-3.5 w-3.5 text-accent" />
+            <span>快搜</span>
+          </button>
           <span
-            class="h-1.5 w-1.5 rounded-full"
-            :class="health ? 'bg-emerald-400' : healthError ? 'bg-rose-400' : 'bg-zinc-500'"
-          />
-          {{ health ? `v${health.version}` : '连接中' }}
-        </span>
+            class="inline-flex items-center gap-1.5 rounded-full border border-canvas-border bg-canvas-card px-2.5 py-0.5 text-[11px] text-zinc-400"
+          >
+            <span
+              class="h-1.5 w-1.5 rounded-full"
+              :class="health ? 'bg-emerald-400' : healthError ? 'bg-rose-400' : 'bg-zinc-500'"
+            />
+            {{ health ? `v${health.version}` : '连接中' }}
+          </span>
+        </div>
       </div>
     </header>
 
@@ -203,5 +242,8 @@ onMounted(async () => {
         </RouterLink>
       </div>
     </nav>
+
+    <!-- 全局 Cmd/Ctrl + K 快搜与快捷动作面板 -->
+    <CommandPalette />
   </div>
 </template>

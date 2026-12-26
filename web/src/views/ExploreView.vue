@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import {
   Search,
@@ -28,6 +28,7 @@ import {
   type LibraryOverview,
   type MediaItem,
   type MediaWithContext,
+  type ThemeChip,
 } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
@@ -63,7 +64,18 @@ const { columns: randomMasonryCols } = useMasonryColumns(randomFeed, {
 const searchQuery = ref('')
 const searching = ref(false)
 const searchResult = ref<GlobalSearchResponse | null>(null)
+const showAllThemes = ref(false)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+const allThemeChips = computed<ThemeChip[]>(() => {
+  const cache = uiSyncStore.themesCache
+  if (!cache) return []
+  return [...cache.customTags, ...cache.autoThemes]
+})
+
+const displayedThemeChips = computed<ThemeChip[]>(() =>
+  showAllThemes.value ? allThemeChips.value : allThemeChips.value.slice(0, 18),
+)
 
 async function loadOverview() {
   loading.value = true
@@ -211,7 +223,11 @@ async function startInitialScan() {
 }
 
 onMounted(async () => {
-  await Promise.all([loadOverview(), refreshRandomFeed()])
+  await Promise.all([
+    loadOverview(),
+    refreshRandomFeed(),
+    uiSyncStore.ensureThemesLoaded().catch(() => {}),
+  ])
   nextTick(() => setupRandomInfiniteObserver())
 })
 
@@ -303,6 +319,21 @@ onBeforeUnmount(() => {
       <div v-if="searching" class="py-8 text-center text-sm text-zinc-500">正在检索...</div>
 
       <div v-else-if="searchResult" class="mt-4 space-y-6">
+        <div v-if="searchResult.themes && searchResult.themes.length > 0">
+          <div class="mb-2.5 text-xs font-medium text-zinc-400">匹配的标签与主题专题</div>
+          <div class="flex flex-wrap gap-2">
+            <RouterLink
+              v-for="chip in searchResult.themes"
+              :key="`sr-${chip.kind}-${chip.name}`"
+              :to="{ path: '/albums', query: { q: chip.name } }"
+              class="inline-flex items-center gap-1.5 rounded-full border border-canvas-border bg-canvas-card px-3 py-1 text-xs text-zinc-200 transition hover:border-accent hover:text-accent"
+            >
+              <span>{{ chip.kind === 'tag' ? `#${chip.name}` : chip.name }}</span>
+              <span class="font-mono text-[10px] text-zinc-500">{{ chip.albumCount }}</span>
+            </RouterLink>
+          </div>
+        </div>
+
         <div v-if="searchResult.cosers.length > 0">
           <div class="mb-2.5 text-xs font-medium text-zinc-400">匹配的 Coser</div>
           <div class="flex flex-wrap gap-2.5">
@@ -413,6 +444,46 @@ onBeforeUnmount(() => {
           {{ overview.favoriteAlbumCount }} 套作品 · {{ overview.favoriteCoserCount }} 位 Coser
         </div>
       </RouterLink>
+    </section>
+
+    <!-- 热门标签与高频主题聚合漫游墙 -->
+    <section
+      v-if="allThemeChips.length > 0"
+      class="mt-6 rounded-2xl border border-canvas-border bg-canvas-card p-4 sm:p-5"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <h2 class="text-sm font-semibold text-white">热门标签与高频主题漫游</h2>
+          <span class="hidden text-xs text-zinc-500 sm:inline">
+            自动聚合全库自定义 #标签 与高频角色/穿搭词，点击一键筛选专题
+          </span>
+        </div>
+        <button
+          v-if="allThemeChips.length > 18"
+          type="button"
+          class="shrink-0 text-xs font-medium text-accent hover:underline"
+          @click="showAllThemes = !showAllThemes"
+        >
+          {{ showAllThemes ? '收起' : `展开全部 (${allThemeChips.length})` }}
+        </button>
+      </div>
+
+      <div class="mt-3 flex flex-wrap gap-2">
+        <RouterLink
+          v-for="chip in displayedThemeChips"
+          :key="`${chip.kind}-${chip.name}`"
+          :to="{ path: '/albums', query: { q: chip.name } }"
+          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition"
+          :class="
+            chip.kind === 'tag'
+              ? 'border-accent/40 bg-accent/10 font-medium text-accent hover:bg-accent hover:text-white'
+              : 'border-canvas-border bg-canvas-elevated text-zinc-200 hover:border-accent/60 hover:text-accent'
+          "
+        >
+          <span>{{ chip.kind === 'tag' ? `#${chip.name}` : chip.name }}</span>
+          <span class="font-mono text-[10px] opacity-65">{{ chip.albumCount }}</span>
+        </RouterLink>
+      </div>
     </section>
 
     <!-- 首次空库引导卡片 -->
