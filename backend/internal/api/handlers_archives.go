@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/dengniSLM/coshub/backend/internal/archive"
 	"github.com/dengniSLM/coshub/backend/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 func (s *Server) requireArchiveManager(w http.ResponseWriter) bool {
@@ -28,19 +30,20 @@ func (s *Server) handleEnqueueArchiveExtract(w http.ResponseWriter, req *http.Re
 	}
 
 	var body struct {
-		IDs          []int64 `json:"ids"`
-		CoserID      *int64  `json:"coserId"`
-		All          bool    `json:"all"`
-		Password     string  `json:"password"`
-		SavePassword *bool   `json:"savePassword"`
-		DeleteSource *bool   `json:"deleteSource"`
+		IDs              []int64 `json:"ids"`
+		CoserID          *int64  `json:"coserId"`
+		All              bool    `json:"all"`
+		NeedPasswordOnly bool    `json:"needPasswordOnly"`
+		Password         string  `json:"password"`
+		SavePassword     *bool   `json:"savePassword"`
+		DeleteSource     *bool   `json:"deleteSource"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的 JSON 请求体"})
 		return
 	}
-	if !body.All && (body.CoserID == nil || *body.CoserID <= 0) && len(body.IDs) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请指定待解压的归档 ID 列表、Coser ID 或开启 all=true"})
+	if !body.All && !body.NeedPasswordOnly && (body.CoserID == nil || *body.CoserID <= 0) && len(body.IDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请指定待解压的归档 ID 列表、Coser ID、needPasswordOnly 或开启 all=true"})
 		return
 	}
 
@@ -50,12 +53,13 @@ func (s *Server) handleEnqueueArchiveExtract(w http.ResponseWriter, req *http.Re
 	}
 
 	added, queueSt, err := s.archiveMgr.Enqueue(req.Context(), archive.EnqueueRequest{
-		IDs:          body.IDs,
-		CoserID:      body.CoserID,
-		All:          body.All,
-		Password:     body.Password,
-		SavePassword: savePwd,
-		DeleteSource: body.DeleteSource,
+		IDs:              body.IDs,
+		CoserID:          body.CoserID,
+		All:              body.All,
+		NeedPasswordOnly: body.NeedPasswordOnly,
+		Password:         body.Password,
+		SavePassword:     savePwd,
+		DeleteSource:     body.DeleteSource,
 	})
 	if err != nil {
 		if errors.Is(err, archive.ErrLowDiskSpace) {
@@ -109,4 +113,27 @@ func (s *Server) handleGetArchiveExtractJobs(w http.ResponseWriter, req *http.Re
 		"queue": queueSt,
 		"logs":  logs,
 	})
+}
+
+func (s *Server) handleInspectArchive(w http.ResponseWriter, req *http.Request) {
+	if !s.requireArchiveManager(w) {
+		return
+	}
+	id, err := strconv.ParseInt(chi.URLParam(req, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的归档 ID"})
+		return
+	}
+
+	overridePwd := req.URL.Query().Get("password")
+	res, err := s.archiveMgr.InspectArchive(req.Context(), id, overridePwd)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "归档记录不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

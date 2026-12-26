@@ -146,18 +146,19 @@ func (p *Processor) EnsureThumb(ctx context.Context, item store.MediaItem) (stri
 			if err := p.generateVideoPoster(ctx, srcAbs, thumbAbs, upd.DurationSec); err != nil {
 				return nil, err
 			}
-			w, h, dom := inspectDerivativeImage(thumbAbs)
+			w, h, dom, dhash := inspectDerivativeImage(thumbAbs)
 			if upd.Width == 0 && w > 0 {
 				upd.Width = w
 				upd.Height = h
 			}
 			upd.DominantColor = dom
+			upd.DHash = dhash
 		} else {
 			origW, origH := readImageHeaderDimensions(srcAbs)
 			if err := p.generateImageDerivative(ctx, srcAbs, thumbAbs, 600, 600, 80); err != nil {
 				return nil, err
 			}
-			w, h, dom := inspectDerivativeImage(thumbAbs)
+			w, h, dom, dhash := inspectDerivativeImage(thumbAbs)
 			if origW > 0 && origH > 0 {
 				// 若缩略图发生 EXIF 90/270 度旋转，长宽比方向以旋转后的缩略图为准
 				if (origW > origH) != (w > h) && w > 0 && h > 0 {
@@ -169,6 +170,7 @@ func (p *Processor) EnsureThumb(ctx context.Context, item store.MediaItem) (stri
 				upd.Width, upd.Height = w, h
 			}
 			upd.DominantColor = dom
+			upd.DHash = dhash
 		}
 
 		return thumbRes{absPath: thumbAbs, upd: upd}, nil
@@ -390,11 +392,11 @@ func readImageHeaderDimensions(absPath string) (int, int) {
 	return 0, 0
 }
 
-func inspectDerivativeImage(absPath string) (width int, height int, dominantHex string) {
+func inspectDerivativeImage(absPath string) (width int, height int, dominantHex string, dhash int64) {
 	dominantHex = "#18181d"
 	f, err := os.Open(absPath)
 	if err != nil {
-		return 0, 0, dominantHex
+		return 0, 0, dominantHex, 0
 	}
 	defer f.Close()
 
@@ -405,14 +407,16 @@ func inspectDerivativeImage(absPath string) (width int, height int, dominantHex 
 		img, _, err = image.Decode(f)
 	}
 	if err != nil || img == nil {
-		return 0, 0, dominantHex
+		return 0, 0, dominantHex, 0
 	}
 
 	b := img.Bounds()
 	width, height = b.Dx(), b.Dy()
 	if width <= 0 || height <= 0 {
-		return 0, 0, dominantHex
+		return 0, 0, dominantHex, 0
 	}
+
+	dhash = ComputeImageDHash(img)
 
 	// 均匀网格采样计算柔和占位主色调
 	stepX := maxInt(width/16, 1)
@@ -437,7 +441,7 @@ func inspectDerivativeImage(absPath string) (width int, height int, dominantHex 
 		avgB := (bSum / count) * 7 / 10
 		dominantHex = fmt.Sprintf("#%02x%02x%02x", avgR, avgG, avgB)
 	}
-	return width, height, dominantHex
+	return width, height, dominantHex, dhash
 }
 
 func fallbackResizeToPNG(srcAbs, dstAbs string, maxW, maxH int) error {

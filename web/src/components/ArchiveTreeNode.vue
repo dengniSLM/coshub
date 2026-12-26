@@ -13,6 +13,7 @@ import {
   ExternalLink,
   AlertCircle,
   Clock,
+  Eye,
 } from '@lucide/vue'
 import type { ActiveArchiveJob, ArchivePackage } from '@/api/client'
 import type { ArchiveTreeFolder } from '@/utils/archiveTree'
@@ -35,6 +36,7 @@ const emit = defineEmits<{
   extractNode: [node: ArchiveTreeFolder]
   extractSingle: [arch: ArchivePackage]
   promptPassword: [arch: ArchivePackage]
+  inspectArchive: [arch: ArchivePackage]
 }>()
 
 const isExpanded = computed(() => props.expandedKeys.has(props.node.key))
@@ -233,6 +235,7 @@ function isPkgQueued(arch: ArchivePackage): boolean {
         @extract-node="emit('extractNode', $event)"
         @extract-single="emit('extractSingle', $event)"
         @prompt-password="emit('promptPassword', $event)"
+        @inspect-archive="emit('inspectArchive', $event)"
       />
 
       <!-- 2. 当前目录直属压缩包：现代紧凑多列卡片网格 -->
@@ -324,8 +327,17 @@ function isPkgQueued(arch: ArchivePackage): boolean {
             </div>
           </div>
 
-          <!-- 单包操作按钮 -->
-          <div class="shrink-0" @click.stop>
+          <!-- 单包操作按钮（免解压预览 + 解压/输密） -->
+          <div class="flex shrink-0 items-center gap-1.5" @click.stop>
+            <button
+              type="button"
+              class="rounded-lg border border-canvas-border bg-canvas-card p-1.5 text-zinc-400 transition hover:border-zinc-600 hover:text-white"
+              title="免解压 1 秒预览压缩包内文件清单"
+              @click="emit('inspectArchive', arch)"
+            >
+              <Eye class="h-3.5 w-3.5" />
+            </button>
+
             <button
               v-if="arch.status === 'NEED_PASSWORD'"
               type="button"
