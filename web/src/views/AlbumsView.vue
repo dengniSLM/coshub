@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Search, X, Film, Heart } from '@lucide/vue'
-import { fetchAlbums, type Album } from '@/api/client'
+import { fetchAlbums, type Album, type ThemeChip } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
 import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
 import { useUiSyncStore } from '@/stores/uiSync'
@@ -29,6 +29,24 @@ const albums = ref<Album[]>([])
 const total = ref(0)
 const loading = ref(false)
 const PAGE_SIZE = 48
+
+const hotThemeChips = computed<ThemeChip[]>(() => {
+  const cache = uiSyncStore.themesCache
+  if (!cache) return []
+  return [...cache.customTags, ...cache.autoThemes].slice(0, 28)
+})
+
+function isChipSelected(name: string): boolean {
+  return query.value.trim().toLowerCase() === name.trim().toLowerCase()
+}
+
+function toggleThemeChip(name: string) {
+  if (isChipSelected(name)) {
+    query.value = ''
+  } else {
+    query.value = name
+  }
+}
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let suppressFilterWatch = false
@@ -119,10 +137,12 @@ function syncFromExternalRouteQueryIfChanged() {
 
 onMounted(() => {
   loadList(true)
+  uiSyncStore.ensureThemesLoaded().catch(() => {})
 })
 
 onActivated(() => {
   syncFromExternalRouteQueryIfChanged()
+  uiSyncStore.ensureThemesLoaded().catch(() => {})
 })
 
 onBeforeUnmount(() => {
@@ -224,6 +244,31 @@ onBeforeUnmount(() => {
           <option value="random">随机打乱</option>
         </select>
       </div>
+    </div>
+
+    <!-- 热门标签与高频角色/穿搭主题快筛胶囊轨 -->
+    <div
+      v-if="hotThemeChips.length > 0"
+      class="smooth-x-scroll mt-4 flex items-center gap-1.5 overflow-x-auto pb-1"
+    >
+      <span class="mr-1 shrink-0 text-[11px] font-medium text-zinc-500">热门专题：</span>
+      <button
+        v-for="chip in hotThemeChips"
+        :key="`${chip.kind}-${chip.name}`"
+        type="button"
+        class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition"
+        :class="
+          isChipSelected(chip.name)
+            ? 'border-accent bg-accent font-medium text-white shadow-sm'
+            : chip.kind === 'tag'
+              ? 'border-accent/35 bg-accent/10 text-accent hover:bg-accent/20'
+              : 'border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600 hover:text-white'
+        "
+        @click="toggleThemeChip(chip.name)"
+      >
+        <span>{{ chip.kind === 'tag' ? `#${chip.name}` : chip.name }}</span>
+        <span class="font-mono text-[10px] opacity-70">{{ chip.albumCount }}</span>
+      </button>
     </div>
 
     <div

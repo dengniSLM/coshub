@@ -1,7 +1,12 @@
 import { ref } from 'vue'
 import type { Router } from 'vue-router'
 import { defineStore } from 'pinia'
-import type { Album, Coser } from '@/api/client'
+import {
+  fetchExploreThemes,
+  type Album,
+  type Coser,
+  type ExploreThemesResponse,
+} from '@/api/client'
 
 /**
  * 智能返回上一页：
@@ -40,6 +45,41 @@ export const useUiSyncStore = defineStore('uiSync', () => {
 
   // 全局画廊排布模式偏好（masonry: 原比例无裁切瀑布流, grid: 整齐 3:4 海报网格）
   const galleryLayout = ref<GalleryLayoutMode>(loadInitialGalleryLayout())
+
+  // 全局 Cmd/Ctrl + K 快搜面板开关状态与热门主题共享缓存
+  const commandPaletteOpen = ref(false)
+  const themesCache = ref<ExploreThemesResponse | null>(null)
+  let themesInflight: Promise<ExploreThemesResponse> | null = null
+
+  function openCommandPalette() {
+    commandPaletteOpen.value = true
+  }
+
+  function closeCommandPalette() {
+    commandPaletteOpen.value = false
+  }
+
+  async function ensureThemesLoaded(force = false): Promise<ExploreThemesResponse> {
+    if (!force && themesCache.value) {
+      return themesCache.value
+    }
+    if (!force && themesInflight) {
+      return themesInflight
+    }
+    themesInflight = fetchExploreThemes(40)
+      .then((res) => {
+        themesCache.value = res
+        return res
+      })
+      .finally(() => {
+        themesInflight = null
+      })
+    return themesInflight
+  }
+
+  function invalidateThemesCache() {
+    themesCache.value = null
+  }
 
   function setGalleryLayout(mode: GalleryLayoutMode) {
     galleryLayout.value = mode
@@ -133,12 +173,18 @@ export const useUiSyncStore = defineStore('uiSync', () => {
     detailSubtitle,
     detailFallbackPath,
     galleryLayout,
+    commandPaletteOpen,
+    themesCache,
     albumPatches,
     coserPatches,
     setDetailHeader,
     clearDetailHeader,
     setGalleryLayout,
     toggleGalleryLayout,
+    openCommandPalette,
+    closeCommandPalette,
+    ensureThemesLoaded,
+    invalidateThemesCache,
     patchAlbumCache,
     clearFreshAlbumPatches,
     patchCoserCache,

@@ -35,6 +35,20 @@ func (s *Server) handleExploreOverview(w http.ResponseWriter, req *http.Request)
 	writeJSON(w, http.StatusOK, ov)
 }
 
+func (s *Server) handleExploreThemes(w http.ResponseWriter, req *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	limit := parseQueryInt(req.URL.Query().Get("limit"), 36)
+	res, err := s.store.GetExploreThemes(req.Context(), limit)
+	if err != nil {
+		s.logger.Error("获取热门主题与标签聚合失败", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "查询热门主题失败"})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleGlobalSearch(w http.ResponseWriter, req *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -42,8 +56,10 @@ func (s *Server) handleGlobalSearch(w http.ResponseWriter, req *http.Request) {
 	q := strings.TrimSpace(req.URL.Query().Get("q"))
 	if q == "" {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"cosers": []store.Coser{},
-			"albums": []store.Album{},
+			"cosers":      []store.Coser{},
+			"albums":      []store.Album{},
+			"themes":      []store.ThemeChip{},
+			"totalAlbums": 0,
 		})
 		return
 	}
@@ -63,9 +79,15 @@ func (s *Server) handleGlobalSearch(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	themes, _ := s.store.MatchThemesByQuery(req.Context(), q, 10)
+	if themes == nil {
+		themes = []store.ThemeChip{}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"cosers": cosers,
-		"albums": albRes.Items,
+		"cosers":      cosers,
+		"albums":      albRes.Items,
+		"themes":      themes,
 		"totalAlbums": albRes.Total,
 	})
 }

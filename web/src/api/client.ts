@@ -65,6 +65,7 @@ export interface Album {
   lastReadIndex: number
   lastReadAt?: string
   isManualOverride: boolean
+  previewMediaIds?: number[]
   createdAt: string
   updatedAt: string
 }
@@ -259,9 +260,22 @@ export interface LibraryStatusResponse {
   archiveQueue?: ArchiveQueueStatus
 }
 
+export interface ThemeChip {
+  name: string
+  kind: 'tag' | 'theme'
+  category?: string
+  albumCount: number
+}
+
+export interface ExploreThemesResponse {
+  customTags: ThemeChip[]
+  autoThemes: ThemeChip[]
+}
+
 export interface GlobalSearchResponse {
   cosers: Coser[]
   albums: Album[]
+  themes?: ThemeChip[]
   totalAlbums: number
 }
 
@@ -302,6 +316,10 @@ export function fetchHealth(): Promise<HealthStatus> {
 
 export function fetchExploreOverview(): Promise<LibraryOverview> {
   return requestJSON<LibraryOverview>('/api/v1/explore/overview')
+}
+
+export function fetchExploreThemes(limit = 36): Promise<ExploreThemesResponse> {
+  return requestJSON<ExploreThemesResponse>(`/api/v1/explore/themes?limit=${limit}`)
 }
 
 export function fetchGlobalSearch(query: string): Promise<GlobalSearchResponse> {

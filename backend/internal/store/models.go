@@ -71,6 +71,7 @@ type Album struct {
 	LastReadAt       *time.Time `json:"lastReadAt,omitempty"`
 	DirMtime         *time.Time `json:"dirMtime,omitempty"`
 	IsManualOverride bool       `json:"isManualOverride"`
+	PreviewMediaIDs  []int64    `json:"previewMediaIds,omitempty"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
 }
@@ -169,6 +170,20 @@ type JunkFile struct {
 	FileSizeBytes int64     `json:"fileSizeBytes"`
 	MatchedRule   string    `json:"matchedRule"`
 	DiscoveredAt  time.Time `json:"discoveredAt"`
+}
+
+// ThemeChip 表示一个自定义标签或自动聚类出的高频角色/服饰主题词胶囊
+type ThemeChip struct {
+	Name       string `json:"name"`
+	Kind       string `json:"kind"` // "tag" | "theme"
+	Category   string `json:"category,omitempty"`
+	AlbumCount int    `json:"albumCount"`
+}
+
+// ExploreThemesResponse 聚合全库自定义标签与标题自动高频主题词
+type ExploreThemesResponse struct {
+	CustomTags []ThemeChip `json:"customTags"`
+	AutoThemes []ThemeChip `json:"autoThemes"`
 }
 
 // LibraryOverview 聚合全库统计概览、继续浏览与最近新增作品
