@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import {
   RefreshCw,
   Archive,
@@ -25,6 +25,8 @@ import {
   RotateCcw,
   Copy,
   Sparkles,
+  WandSparkles,
+  Cpu,
   X,
 } from '@lucide/vue'
 import {
@@ -32,11 +34,13 @@ import {
   buildMetadataExportUrl,
   buildSnapshotDownloadUrl,
   cancelArchiveExtraction,
+  controlAIIndex,
   createBackupSnapshot,
   deleteArchivePassword,
   deleteBackupSnapshot,
   deleteJunkFiles,
   enqueueArchiveExtraction,
+  fetchAIStatus,
   fetchArchiveExtractJobs,
   fetchArchivePasswords,
   fetchArchives,
@@ -56,6 +60,7 @@ import {
   triggerLibraryScan,
   updateVisitorPin,
   upsertArchivePassword,
+  type AIStatusSnapshot,
   type ArchiveExtractionLog,
   type ArchivePackage,
   type ArchivePassword,
@@ -76,12 +81,14 @@ type GovernancePanel =
   | 'archives'
   | 'logs'
   | 'passwords'
+  | 'ai'
   | 'cache'
   | 'integrity'
   | 'duplicates'
   | 'automation'
   | 'junks'
 
+const route = useRoute()
 const uiSyncStore = useUiSyncStore()
 
 const statusResp = ref<LibraryStatusResponse | null>(null)
@@ -144,6 +151,23 @@ const restoringSnapshotName = ref('')
 const importFileInputRef = ref<HTMLInputElement | null>(null)
 const newPinInput = ref('')
 const savingPin = ref(false)
+
+// P5-3: 离线多模态 AI 视觉引擎状态
+const aiStatus = ref<AIStatusSnapshot | null>(null)
+const loadingAI = ref(false)
+const controllingAI = ref(false)
+
+const aiAlbumCoverPct = computed(() => {
+  const p = aiStatus.value?.progress
+  if (!p || p.totalAlbums <= 0) return 0
+  return Math.min(100, Math.round((p.coveredAlbums / p.totalAlbums) * 100))
+})
+
+const aiMediaCoverPct = computed(() => {
+  const p = aiStatus.value?.progress
+  if (!p || p.totalReadyMedia <= 0) return 0
+  return Math.min(100, Math.round((p.indexedMedia / p.totalReadyMedia) * 100))
+})
 
 // 推广垃圾文件清理状态
 const selectedJunkIds = ref<number[]>([])
@@ -218,7 +242,9 @@ function showError(err: unknown) {
 
 async function switchPanel(panel: GovernancePanel) {
   activePanel.value = panel
-  if (panel === 'cache' && !cacheUsage.value && !loadingCache.value) {
+  if (panel === 'ai' && !aiStatus.value && !loadingAI.value) {
+    await loadAIStatus()
+  } else if (panel === 'cache' && !cacheUsage.value && !loadingCache.value) {
     await loadCacheUsage()
   } else if (panel === 'integrity' && !integrityReport.value && !loadingIntegrity.value) {
     await loadIntegrityReport()
@@ -227,6 +253,51 @@ async function switchPanel(panel: GovernancePanel) {
   } else if (panel === 'automation' && !systemSettings.value && !loadingAutomation.value) {
     await loadAutomationPanel()
   }
+}
+
+async function loadAIStatus() {
+  loadingAI.value = true
+  try {
+    aiStatus.value = await fetchAIStatus()
+  } catch (err) {
+    showError(err)
+  } finally {
+    loadingAI.value = false
+  }
+}
+
+async function handleControlAI(
+  action: 'start_representatives' | 'start_all' | 'pause' | 'reclassify_tags',
+) {
+  controllingAI.value = true
+  try {
+    const res = await controlAIIndex(action)
+    aiStatus.value = res.status
+    uiSyncStore.invalidateThemesCache()
+    if (action === 'reclassify_tags') {
+      showBanner('已在后台启动存量向量免推理重算 AI 视觉标签任务')
+    } else if (action === 'pause') {
+      showBanner('已暂停后台离线 AI 向量提取（内存语义检索与即时相似推荐仍正常可用）')
+    } else if (action === 'start_representatives') {
+      showBanner('已切换至 Stage 1 代表帧优先模式（极速点亮全库套图 AI 标签与语义搜索）')
+    } else {
+      showBanner('已启动全量单图深度向量化模式（Stage 1 完成后自动衔接全库单图静默巡航）')
+    }
+  } catch (err) {
+    showError(err)
+  } finally {
+    controllingAI.value = false
+  }
+}
+
+function formatETASeconds(sec: number): string {
+  if (!sec || sec <= 0) return '-'
+  if (sec < 60) return `${sec} 秒`
+  const mins = Math.floor(sec / 60)
+  if (mins < 60) return `约 ${mins} 分钟`
+  const hrs = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return `约 ${hrs} 小时 ${remMins} 分`
 }
 
 function formatDateTime(iso?: string): string {
@@ -667,6 +738,9 @@ async function executeJunkClean() {
 
 onMounted(async () => {
   await Promise.all([refreshStatusAndJobs(), loadArchives(), loadPasswords(), loadJunks()])
+  if (route.query.tab === 'ai') {
+    await switchPanel('ai')
+  }
   pollTimer = setInterval(() => {
     if (
       statusResp.value?.scan.running ||
@@ -674,6 +748,9 @@ onMounted(async () => {
       (statusResp.value && statusResp.value.thumbPendingCount > 0)
     ) {
       refreshStatusAndJobs()
+    }
+    if (activePanel.value === 'ai' && aiStatus.value?.running) {
+      fetchAIStatus().then((s) => (aiStatus.value = s)).catch(() => {})
     }
   }, 1500)
 })
@@ -989,6 +1066,20 @@ onBeforeUnmount(() => {
         >
           {{ needPasswordArchivesCount }} 待补密
         </span>
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
+        :class="
+          activePanel === 'ai'
+            ? 'border-fuchsia-400 text-fuchsia-300'
+            : 'border-transparent text-zinc-400 hover:text-zinc-200'
+        "
+        @click="switchPanel('ai')"
+      >
+        <WandSparkles class="h-4 w-4" />
+        AI 视觉引擎
       </button>
 
       <button
@@ -2224,7 +2315,233 @@ onBeforeUnmount(() => {
       </template>
     </section>
 
-    <!-- 面板 8：隔离的推广垃圾文件表格与一键安全清理 -->
+    <!-- 面板 8：Phase 5 离线多模态 AI 视觉引擎监控与控制看板 -->
+    <section v-if="activePanel === 'ai'" class="mt-4 space-y-4">
+      <div
+        v-if="loadingAI && !aiStatus"
+        class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-12 text-center text-sm text-zinc-500"
+      >
+        正在连接离线 AI 视觉引擎并读取向量索引进度...
+      </div>
+
+      <template v-else-if="aiStatus">
+        <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="flex items-center gap-2 text-sm font-semibold text-white">
+                  <WandSparkles class="h-4 w-4 text-fuchsia-400" />
+                  离线多模态 AI 视觉引擎（纯内网推理 · 零公网外传）
+                </h2>
+                <span
+                  class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                  :class="
+                    aiStatus.workerReady
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : aiStatus.workerOnline
+                        ? 'bg-amber-500/15 text-amber-300'
+                        : 'bg-rose-500/15 text-rose-300'
+                  "
+                >
+                  {{
+                    aiStatus.workerReady
+                      ? `引擎就绪 · ${aiStatus.modelName}`
+                      : aiStatus.workerOnline
+                        ? '模型待放置'
+                        : 'Sidecar 未连接'
+                  }}
+                </span>
+              </div>
+              <p class="mt-1 text-xs text-zinc-400">
+                基于本地 L1 缩略图执行 <code class="font-mono text-zinc-200">Chinese-CLIP INT8</code> 推理（零 HDD 源盘唤醒），同时支撑中文自然语言以文搜图、相似构图神图推荐与 {{ aiStatus.taxonomySize || 76 }} 项中文视觉自动打标。
+              </p>
+              <p v-if="!aiStatus.workerReady && aiStatus.workerMessage" class="mt-1.5 text-xs text-amber-300">
+                {{ aiStatus.workerMessage }}
+              </p>
+              <p v-if="aiStatus.lastError" class="mt-1.5 text-xs text-rose-400">
+                {{ aiStatus.lastError }}
+              </p>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <RouterLink
+                to="/albums?mode=ai"
+                class="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-purple-500"
+              >
+                <Sparkles class="h-3.5 w-3.5" />
+                体验 AI 以文搜图
+              </RouterLink>
+
+              <button
+                type="button"
+                :disabled="loadingAI"
+                class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-xs text-zinc-200 transition hover:border-zinc-600"
+                @click="loadAIStatus"
+              >
+                <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingAI }" />
+                刷新
+              </button>
+            </div>
+          </div>
+
+          <!-- 核心指标 4 宫格 -->
+          <div class="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div class="rounded-xl border border-canvas-border bg-canvas-elevated p-4">
+              <div class="flex items-center justify-between text-xs text-zinc-400">
+                <span>内存向量矩阵</span>
+                <Cpu class="h-3.5 w-3.5 text-fuchsia-400" />
+              </div>
+              <div class="mt-1.5 text-xl font-bold text-white">
+                {{ aiStatus.inMemoryVectors.toLocaleString() }}
+              </div>
+              <div class="mt-1 text-[11px] text-zinc-500">
+                常驻 RAM {{ formatBytes(aiStatus.inMemoryBytes) }}
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-canvas-border bg-canvas-elevated p-4">
+              <div class="text-xs text-zinc-400">Stage 1 套图语义覆盖</div>
+              <div class="mt-1.5 text-xl font-bold text-fuchsia-300">
+                {{ aiStatus.progress.coveredAlbums.toLocaleString() }}
+                <span class="text-xs font-normal text-zinc-400">
+                  / {{ aiStatus.progress.totalAlbums.toLocaleString() }} 套
+                </span>
+              </div>
+              <div class="mt-1 text-[11px] text-zinc-500">
+                已自动打标 {{ aiStatus.progress.aiTaggedAlbums.toLocaleString() }} 套作品
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-canvas-border bg-canvas-elevated p-4">
+              <div class="text-xs text-zinc-400">Stage 2 全库单图向量</div>
+              <div class="mt-1.5 text-xl font-bold text-sky-300">
+                {{ aiStatus.progress.indexedMedia.toLocaleString() }}
+                <span class="text-xs font-normal text-zinc-400">
+                  / {{ aiStatus.progress.totalReadyMedia.toLocaleString() }}
+                </span>
+              </div>
+              <div class="mt-1 text-[11px] text-zinc-500">
+                本次运行处理 {{ aiStatus.sessionProcessed.toLocaleString() }} 张
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-canvas-border bg-canvas-elevated p-4">
+              <div class="text-xs text-zinc-400">实时调度与吞吐速率</div>
+              <div class="mt-1.5 text-xl font-bold text-emerald-300">
+                {{ aiStatus.speedPerSec > 0 ? `${aiStatus.speedPerSec} 张/秒` : '待命' }}
+              </div>
+              <div class="mt-1 text-[11px] text-zinc-500">
+                <template v-if="aiStatus.running && aiStatus.etaSeconds > 0">
+                  预计剩余 {{ formatETASeconds(aiStatus.etaSeconds) }}
+                </template>
+                <template v-else-if="aiStatus.activeStage === 'waiting_busy'">
+                  解压/扫描繁忙，自动让路中
+                </template>
+                <template v-else-if="aiStatus.activeStage === 'reclassifying'">
+                  正在重算全库视觉标签...
+                </template>
+                <template v-else>
+                  当前阶段：{{ aiStatus.mode === 'paused' ? '已暂停' : '空闲监听中' }}
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <!-- 双阶段可视化进度条 -->
+          <div class="mt-5 space-y-3">
+            <div>
+              <div class="flex items-center justify-between text-xs">
+                <span class="text-zinc-300">
+                  <strong>Stage 1 · 代表帧优先通道</strong>（每套封面 + 5 帧均匀抽样，极速点亮全库套图搜索与 AI 标签）
+                </span>
+                <span class="font-mono text-fuchsia-300">{{ aiAlbumCoverPct }}%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  class="h-full rounded-full bg-gradient-to-r from-fuchsia-500 to-purple-400 transition-all duration-500"
+                  :style="{ width: `${aiAlbumCoverPct}%` }"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between text-xs">
+                <span class="text-zinc-300">
+                  <strong>Stage 2 · 全库单图深度向量化</strong>（覆盖每一张照片与视频封面，提升跨库细粒度搜图召回）
+                </span>
+                <span class="font-mono text-sky-300">{{ aiMediaCoverPct }}%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  class="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400 transition-all duration-500"
+                  :style="{ width: `${aiMediaCoverPct}%` }"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- 索引运行模式与免推理重算控制栏 -->
+          <div class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-canvas-border pt-4">
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                :disabled="controllingAI"
+                class="rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50"
+                :class="
+                  aiStatus.mode === 'representatives'
+                    ? 'border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-200'
+                    : 'border-canvas-border bg-canvas-elevated text-zinc-300 hover:border-zinc-600'
+                "
+                @click="handleControlAI('start_representatives')"
+              >
+                代表帧优先模式 (推荐)
+              </button>
+
+              <button
+                type="button"
+                :disabled="controllingAI"
+                class="rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50"
+                :class="
+                  aiStatus.mode === 'all'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                    : 'border-canvas-border bg-canvas-elevated text-zinc-300 hover:border-zinc-600'
+                "
+                @click="handleControlAI('start_all')"
+              >
+                全量单图深度索引
+              </button>
+
+              <button
+                type="button"
+                :disabled="controllingAI"
+                class="rounded-xl border px-3.5 py-2 text-xs font-medium transition disabled:opacity-50"
+                :class="
+                  aiStatus.mode === 'paused'
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-canvas-border bg-canvas-elevated text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                "
+                @click="handleControlAI('pause')"
+              >
+                暂停后台提取
+              </button>
+            </div>
+
+            <button
+              type="button"
+              :disabled="controllingAI || !aiStatus.workerReady || aiStatus.inMemoryVectors === 0"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-purple-500/40 bg-purple-500/15 px-3.5 py-2 text-xs font-semibold text-purple-200 transition hover:bg-purple-600 hover:text-white disabled:opacity-40"
+              title="无需重新运行图像神经网络，直接对已入库向量重新计算视觉标签并聚合到套图"
+              @click="handleControlAI('reclassify_tags')"
+            >
+              <Sparkles class="h-3.5 w-3.5" />
+              免推理重算全库 AI 标签
+            </button>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- 面板 9：隔离的推广垃圾文件表格与一键安全清理 -->
     <section v-if="activePanel === 'junks'" class="mt-4">
       <div v-if="junkFiles.length > 0" class="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span class="text-xs text-zinc-400">

@@ -124,6 +124,14 @@ const quickActions = [
     run: () => triggerRandomJump(false),
   },
   {
+    key: 'quick-ai-search',
+    label: '开启离线 AI 自然语言以文搜图',
+    hint: 'Chinese-CLIP',
+    icon: Sparkles,
+    accentClass: 'text-purple-400',
+    run: () => navigateTo('/albums?mode=ai'),
+  },
+  {
     key: 'quick-videos',
     label: '前往全库视频馆',
     hint: '连续刷片',
@@ -209,6 +217,11 @@ const navigableList = computed<NavigableAction[]>(() => {
   }
 
   out.push({
+    key: 'ai-semantic-search',
+    run: () => jumpToAISemanticSearch(trimmed),
+  })
+
+  out.push({
     key: 'search-all-albums',
     run: () => jumpToThemeSearch(trimmed),
   })
@@ -240,6 +253,14 @@ function jumpToThemeSearch(term: string) {
   saveRecentSearch(trimmed)
   closePalette()
   router.push({ path: '/albums', query: { q: trimmed } })
+}
+
+function jumpToAISemanticSearch(term: string) {
+  const trimmed = term.trim()
+  if (!trimmed) return
+  saveRecentSearch(trimmed)
+  closePalette()
+  router.push({ path: '/albums', query: { mode: 'ai', q: trimmed } })
 }
 
 async function triggerRandomJump(unreadOnly: boolean) {
@@ -663,7 +684,26 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- 底部查看全部匹配作品入口 -->
+              <!-- 底部 AI 视觉语义搜图 + 关键词检索双入口 -->
+              <button
+                type="button"
+                :data-cmd-active="isKeyActive('ai-semantic-search')"
+                class="flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition"
+                :class="
+                  isKeyActive('ai-semantic-search')
+                    ? 'border-purple-400 bg-purple-600 text-white'
+                    : 'border-purple-500/35 bg-purple-500/10 text-purple-300 hover:border-purple-400'
+                "
+                @mouseenter="activeIdx = optionIndexOf('ai-semantic-search')"
+                @click="jumpToAISemanticSearch(query.trim())"
+              >
+                <span class="inline-flex items-center gap-1.5">
+                  <Sparkles class="h-3.5 w-3.5 shrink-0" />
+                  <span>使用离线 AI 视觉语义搜图：「{{ query.trim() }}」</span>
+                </span>
+                <ArrowRight class="h-4 w-4 shrink-0" />
+              </button>
+
               <button
                 type="button"
                 :data-cmd-active="isKeyActive('search-all-albums')"
@@ -677,7 +717,7 @@ onBeforeUnmount(() => {
                 @click="jumpToThemeSearch(query.trim())"
               >
                 <span>
-                  在作品库检索「{{ query.trim() }}」{{
+                  在作品库按关键词检索「{{ query.trim() }}」{{
                     searchResult.totalAlbums > 0 ? `全部 ${searchResult.totalAlbums} 套作品` : ''
                   }}
                 </span>

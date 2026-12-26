@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import {
   ArrowLeft,
   ArrowRight,
@@ -15,6 +15,7 @@ import {
   Play,
   Pause,
   Sparkles,
+  WandSparkles,
   RefreshCw,
   Heart,
   ImagePlus,
@@ -29,6 +30,7 @@ import {
 } from '@lucide/vue'
 import {
   fetchMediaExif,
+  fetchSimilarMedia,
   patchAlbum,
   patchCoser,
   toggleMediaFavorite,
@@ -36,6 +38,7 @@ import {
   type AdjacentAlbumSummary,
   type MediaExifResponse,
   type MediaItem,
+  type ScoredMediaWithContext,
 } from '@/api/client'
 import PlaylistPickerModal from '@/components/PlaylistPickerModal.vue'
 import {
@@ -149,6 +152,14 @@ let lastVideoTapX = 0
 const showExifPanel = ref(false)
 const exifLoading = ref(false)
 const exifCache = reactive<Record<number, MediaExifResponse>>({})
+
+// Phase 5: 相似构图神图推荐面板状态 (快捷键 V)
+const router = useRouter()
+const showSimilarPanel = ref(false)
+const similarCrossAlbumOnly = ref(true)
+const similarLoading = ref(false)
+const similarError = ref('')
+const similarCache = reactive<Record<string, ScoredMediaWithContext[]>>({})
 
 // 手势追踪（统一支持单指触屏与桌面鼠标拖拽）
 type GestureAxis = 'none' | 'undetermined' | 'x' | 'y' | 'pan' | 'pinch'
@@ -359,9 +370,71 @@ async function loadExifForCurrent() {
 function toggleExifPanel() {
   showExifPanel.value = !showExifPanel.value
   if (showExifPanel.value) {
+    showSimilarPanel.value = false
     loadExifForCurrent()
   }
 }
+
+const currentSimilarKey = computed(() => {
+  const item = currentItem.value
+  if (!item) return ''
+  return `${item.id}:${similarCrossAlbumOnly.value ? 'cross' : 'all'}`
+})
+
+const currentSimilarItems = computed<ScoredMediaWithContext[]>(() => {
+  const k = currentSimilarKey.value
+  return k ? (similarCache[k] ?? []) : []
+})
+
+async function loadSimilarForCurrent(force = false) {
+  const item = currentItem.value
+  const key = currentSimilarKey.value
+  if (!item || !key) return
+  if (!force && similarCache[key]) return
+
+  similarLoading.value = true
+  similarError.value = ''
+  try {
+    const res = await fetchSimilarMedia(item.id, {
+      limit: 24,
+      crossAlbumOnly: similarCrossAlbumOnly.value,
+    })
+    similarCache[key] = res.items
+  } catch (err) {
+    similarError.value = err instanceof Error ? err.message : '离线 AI 相似推荐暂不可用'
+  } finally {
+    similarLoading.value = false
+  }
+}
+
+function toggleSimilarPanel() {
+  showSimilarPanel.value = !showSimilarPanel.value
+  if (showSimilarPanel.value) {
+    showExifPanel.value = false
+    void loadSimilarForCurrent()
+  }
+}
+
+async function handleToggleSimilarItemFav(sim: ScoredMediaWithContext) {
+  const res = await toggleMediaFavorite(sim.id)
+  sim.isFavorite = res.isFavorite
+}
+
+function handleSelectSimilarItem(sim: ScoredMediaWithContext) {
+  const localIdx = props.items.findIndex((it) => it.id === sim.id)
+  if (localIdx >= 0) {
+    goTo(localIdx)
+    return
+  }
+  emit('close')
+  router.push(`/albums/${sim.albumId}`)
+}
+
+watch([currentItem, similarCrossAlbumOnly], () => {
+  if (showSimilarPanel.value) {
+    void loadSimilarForCurrent()
+  }
+})
 
 function prepareVideoSessionForCurrent() {
   videoRelativeTime.value = 0
@@ -1245,6 +1318,10 @@ function onKeyDown(e: KeyboardEvent) {
     case 'I':
       toggleExifPanel()
       break
+    case 'v':
+    case 'V':
+      toggleSimilarPanel()
+      break
     case 's':
     case 'S':
     case 'f':
@@ -1608,6 +1685,21 @@ onBeforeUnmount(() => {
             {{ isTranscodingStream ? 'FFmpeg 转码' : '原码直出' }}
           </button>
         </template>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
+          :class="
+            showSimilarPanel
+              ? 'border-purple-400 bg-purple-500/25 text-purple-200'
+              : 'border-white/15 bg-white/10 text-zinc-200 hover:border-purple-400/60 hover:text-purple-200'
+          "
+          title="查找跨库相似构图与色调神图 (快捷键 V)"
+          @click="toggleSimilarPanel"
+        >
+          <WandSparkles class="h-3.5 w-3.5 text-purple-300" />
+          <span class="hidden sm:inline">相似</span>
+        </button>
 
         <button
           type="button"
@@ -2079,6 +2171,131 @@ onBeforeUnmount(() => {
                 {{ currentItem.relPath }}
               </div>
             </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Phase 5: 离线 AI 相似构图神图推荐抽屉 (快捷键 V) -->
+      <aside
+        v-if="showSimilarPanel && currentItem"
+        class="absolute right-3 top-3 z-30 max-h-[calc(100%-1.5rem)] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-2xl border border-purple-500/35 bg-zinc-950/92 p-4 text-xs text-zinc-200 shadow-2xl backdrop-blur-xl sm:right-4 sm:top-4 sm:w-96"
+        @click.stop
+        @mousedown.stop
+        @touchstart.stop
+        @wheel.stop
+      >
+        <div class="flex items-center justify-between border-b border-white/10 pb-2.5">
+          <span class="inline-flex items-center gap-1.5 font-semibold text-white">
+            <WandSparkles class="h-4 w-4 text-purple-400" />
+            相似构图与穿搭神图
+          </span>
+          <button
+            type="button"
+            class="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+            @click="showSimilarPanel = false"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <div class="mt-2.5 flex items-center justify-between gap-2">
+          <div class="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 p-0.5">
+            <button
+              type="button"
+              class="rounded-lg px-2.5 py-1 text-[11px] font-medium transition"
+              :class="
+                similarCrossAlbumOnly
+                  ? 'bg-purple-600 text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              @click="similarCrossAlbumOnly = true"
+            >
+              跨套图挖宝
+            </button>
+            <button
+              type="button"
+              class="rounded-lg px-2.5 py-1 text-[11px] font-medium transition"
+              :class="
+                !similarCrossAlbumOnly
+                  ? 'bg-purple-600 text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              @click="similarCrossAlbumOnly = false"
+            >
+              含本套作品
+            </button>
+          </div>
+
+          <button
+            type="button"
+            :disabled="similarLoading"
+            class="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+            title="刷新推荐"
+            @click="loadSimilarForCurrent(true)"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': similarLoading }" />
+          </button>
+        </div>
+
+        <div v-if="similarLoading && currentSimilarItems.length === 0" class="py-10 text-center text-purple-300">
+          正在实时比对 512 维多模态视觉特征...
+        </div>
+        <div
+          v-else-if="similarError"
+          class="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-center text-rose-300"
+        >
+          {{ similarError }}
+        </div>
+        <div
+          v-else-if="currentSimilarItems.length === 0"
+          class="py-10 text-center text-zinc-500"
+        >
+          暂无其他高相似度视觉画面，待后台索引更多套图后将更丰富
+        </div>
+        <div v-else class="mt-3 grid grid-cols-2 gap-2.5">
+          <div
+            v-for="sim in currentSimilarItems"
+            :key="sim.id"
+            class="group relative flex flex-col overflow-hidden rounded-xl border border-white/10 bg-white/[0.04] transition hover:border-purple-400/60"
+          >
+            <div
+              class="relative aspect-[3/4] w-full cursor-pointer overflow-hidden bg-zinc-900"
+              @click="handleSelectSimilarItem(sim)"
+            >
+              <img
+                :src="mediaThumbUrl(sim.id)"
+                :alt="sim.fileName"
+                loading="lazy"
+                class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+              />
+              <span
+                class="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-purple-300 backdrop-blur-sm"
+              >
+                {{ (sim.score * 100).toFixed(0) }}%
+              </span>
+              <button
+                type="button"
+                class="absolute right-1.5 top-1.5 rounded-md p-1 backdrop-blur-sm transition"
+                :class="
+                  sim.isFavorite
+                    ? 'bg-rose-500 text-white'
+                    : 'bg-black/60 text-zinc-200 opacity-80 hover:bg-rose-500 hover:text-white'
+                "
+                title="加入单张精选墙"
+                @click.stop="handleToggleSimilarItemFav(sim)"
+              >
+                <Heart class="h-3 w-3" :class="{ 'fill-current': sim.isFavorite }" />
+              </button>
+            </div>
+            <button
+              type="button"
+              class="truncate px-2 py-1.5 text-left text-[11px] text-zinc-300 hover:text-purple-300"
+              :title="`${sim.coserName} · ${sim.albumTitle}`"
+              @click="handleSelectSimilarItem(sim)"
+            >
+              <div class="truncate font-medium text-white">{{ sim.coserName }}</div>
+              <div class="truncate text-[10px] text-zinc-400">{{ sim.albumTitle }}</div>
+            </button>
           </div>
         </div>
       </aside>
