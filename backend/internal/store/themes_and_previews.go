@@ -365,17 +365,19 @@ func (s *Store) GetExploreThemes(ctx context.Context, autoLimit int) (ExploreThe
 
 	resp := ExploreThemesResponse{
 		CustomTags: make([]ThemeChip, 0),
+		AITags:     make([]ThemeChip, 0),
 		AutoThemes: make([]ThemeChip, 0),
 	}
 
 	tagRows, err := s.pool.Query(ctx, `
-SELECT t.name, t.category, COUNT(at.album_id) AS album_cnt
+SELECT t.name, t.category, at.source, COUNT(at.album_id) AS album_cnt
 FROM tags t
 JOIN album_tags at ON at.tag_id = t.id
-GROUP BY t.id, t.name, t.category
+WHERE at.source IN ('manual', 'ai')
+GROUP BY t.id, t.name, t.category, at.source
 HAVING COUNT(at.album_id) > 0
 ORDER BY album_cnt DESC, t.name ASC
-LIMIT 50`)
+LIMIT 80`)
 	if err != nil {
 		return resp, err
 	}
@@ -384,11 +386,17 @@ LIMIT 50`)
 	excludeLower := make(map[string]struct{})
 	for tagRows.Next() {
 		var chip ThemeChip
-		chip.Kind = "tag"
-		if err := tagRows.Scan(&chip.Name, &chip.Category, &chip.AlbumCount); err != nil {
+		var src string
+		if err := tagRows.Scan(&chip.Name, &chip.Category, &src, &chip.AlbumCount); err != nil {
 			return resp, err
 		}
-		resp.CustomTags = append(resp.CustomTags, chip)
+		if src == "ai" {
+			chip.Kind = "ai_tag"
+			resp.AITags = append(resp.AITags, chip)
+		} else {
+			chip.Kind = "tag"
+			resp.CustomTags = append(resp.CustomTags, chip)
+		}
 		excludeLower[strings.ToLower(chip.Name)] = struct{}{}
 	}
 	if err := tagRows.Err(); err != nil {

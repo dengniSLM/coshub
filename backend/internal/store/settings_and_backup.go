@@ -184,12 +184,13 @@ ORDER BY c.dir_name ASC`)
 		return nil, err
 	}
 
-	// 2. 预取所有套图手工标签映射
+	// 2. 预取所有套图手工标签映射（仅备份人工策展的 source = 'manual' 标签，不掺杂自动重算的 AI 标签）
 	albumTagsMap := make(map[int64][]string)
 	tagRows, err := s.pool.Query(ctx, `
 SELECT at.album_id, t.name
 FROM album_tags at
 JOIN tags t ON t.id = at.tag_id
+WHERE at.source = 'manual'
 ORDER BY at.album_id ASC, t.name ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("导出套图标签失败: %w", err)
@@ -229,7 +230,7 @@ WHERE a.is_favorite = TRUE
    OR a.is_manual_override = TRUE
    OR a.read_status > 0
    OR a.last_read_index > 0
-   OR EXISTS (SELECT 1 FROM album_tags at WHERE at.album_id = a.id)
+   OR EXISTS (SELECT 1 FROM album_tags at WHERE at.album_id = a.id AND at.source = 'manual')
 ORDER BY a.rel_path ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("导出套图元数据失败: %w", err)
@@ -568,8 +569,8 @@ RETURNING id`, tname).Scan(&tid); err != nil {
 				tagNameCache[tname] = tid
 			}
 			if _, err := tx.Exec(ctx, `
-INSERT INTO album_tags (album_id, tag_id) VALUES ($1, $2)
-ON CONFLICT DO NOTHING`, albumID, tid); err != nil {
+INSERT INTO album_tags (album_id, tag_id, source, confidence) VALUES ($1, $2, 'manual', 1.0)
+ON CONFLICT (album_id, tag_id) DO UPDATE SET source = 'manual', confidence = 1.0`, albumID, tid); err != nil {
 				return nil, err
 			}
 		}

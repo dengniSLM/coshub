@@ -278,7 +278,8 @@ WHERE id = $1;`
 	}
 
 	if in.Tags != nil {
-		if _, err := tx.Exec(ctx, `DELETE FROM album_tags WHERE album_id = $1`, albumID); err != nil {
+		// 仅重置用户手工标签 (source = 'manual')，完整保留离线 AI 自动标签与已拉黑误标词记录
+		if _, err := tx.Exec(ctx, `DELETE FROM album_tags WHERE album_id = $1 AND source = 'manual'`, albumID); err != nil {
 			return AlbumDetail{}, err
 		}
 		seen := make(map[string]struct{})
@@ -301,10 +302,12 @@ ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
 RETURNING id`, tag).Scan(&tagID); err != nil {
 				return AlbumDetail{}, err
 			}
+			// 若该标签此前是 AI 标签或曾被剔除，用户手工填入时直接晋升为永久 manual 标签
 			if _, err := tx.Exec(ctx, `
-INSERT INTO album_tags (album_id, tag_id)
-VALUES ($1, $2)
-ON CONFLICT DO NOTHING`, albumID, tagID); err != nil {
+INSERT INTO album_tags (album_id, tag_id, source, confidence)
+VALUES ($1, $2, 'manual', 1.0)
+ON CONFLICT (album_id, tag_id) DO UPDATE
+SET source = 'manual', confidence = 1.0`, albumID, tagID); err != nil {
 				return AlbumDetail{}, err
 			}
 		}

@@ -124,10 +124,19 @@ type AdjacentAlbumSummary struct {
 	ReadStatus   int16  `json:"readStatus"`
 }
 
-// AlbumDetail 聚合套图完整详情、自定义标签、子分组、相邻作品导航及自然排序后的全部媒体文件
+// AlbumTagBadge 表示套图上的单个标签及其来源（手工策展 vs 离线 AI 视觉识别）
+type AlbumTagBadge struct {
+	Name       string  `json:"name"`
+	Category   string  `json:"category"`
+	Source     string  `json:"source"` // "manual" | "ai"
+	Confidence float32 `json:"confidence"`
+}
+
+// AlbumDetail 聚合套图完整详情、自定义标签、AI 视觉标签、子分组、相邻作品导航及自然排序后的全部媒体文件
 type AlbumDetail struct {
 	Album
 	Tags       []string              `json:"tags"`
+	AITags     []AlbumTagBadge       `json:"aiTags"`
 	Sections   []AlbumSection        `json:"sections"`
 	MediaItems []MediaItem           `json:"mediaItems"`
 	PrevAlbum  *AdjacentAlbumSummary `json:"prevAlbum,omitempty"`
@@ -180,9 +189,10 @@ type ThemeChip struct {
 	AlbumCount int    `json:"albumCount"`
 }
 
-// ExploreThemesResponse 聚合全库自定义标签与标题自动高频主题词
+// ExploreThemesResponse 聚合全库自定义标签、离线 AI 视觉标签与标题自动高频主题词
 type ExploreThemesResponse struct {
 	CustomTags []ThemeChip `json:"customTags"`
+	AITags     []ThemeChip `json:"aiTags"`
 	AutoThemes []ThemeChip `json:"autoThemes"`
 }
 

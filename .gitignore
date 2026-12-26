@@ -28,6 +28,11 @@ logs/
 # Git Worktree 隔离开发目录
 .worktrees/
 
+# Python 字节码与虚拟环境 (ai-worker)
+__pycache__/
+*.py[cod]
+.venv/
+
 # macOS 与编辑器文件
 .DS_Store
 .AppleDouble
