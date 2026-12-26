@@ -113,9 +113,9 @@ def classify_image_embeddings(
     image_embeds: np.ndarray,
     tag_prototypes: np.ndarray,
     specs: Sequence[VisualTagSpec] = VISUAL_TAXONOMY,
-    top_k: int = 6,
-    min_score: float = 0.245,
-    relative_margin: float = 0.022,
+    top_k: int = 5,
+    min_score: float = 0.29,
+    relative_margin: float = 0.035,
 ) -> List[List[Dict[str, object]]]:
     """
     给定 L2 归一化的图像向量矩阵 [B, D] 与标签原型矩阵 [T, D]，

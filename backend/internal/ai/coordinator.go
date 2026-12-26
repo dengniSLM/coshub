@@ -415,7 +415,7 @@ func (c *Coordinator) processPendingBatch(ctx context.Context, pending []store.P
 		}
 	}
 
-	resp, err := c.client.EncodeImages(ctx, relPaths, 6, 0.245)
+	resp, err := c.client.EncodeImages(ctx, relPaths, 5, 0.29)
 	if err != nil {
 		return 0, err
 	}
@@ -547,7 +547,7 @@ func (c *Coordinator) TriggerReclassifyAllTags() bool {
 				continue
 			}
 
-			tagLists, err := c.client.ClassifyEmbeddings(ctx, vecs, 6, 0.245)
+			tagLists, err := c.client.ClassifyEmbeddings(ctx, vecs, 5, 0.29)
 			if err != nil {
 				c.recordError(err)
 				return

@@ -31,14 +31,15 @@
 | **后端服务** | Go `1.23+` (`Chi` + `pgx/v5`) | 高并发文件树扫描、自然排序、HTTP Range 流媒体与单二进制静态前端托管 |
 | **媒体处理** | `libvips` (`govips`) + `FFmpeg` + `7zz` | 极速低内存 WebP 双级缩略图生成、Intel VAAPI 核显视频抽帧/转码、归档文件头嗅探 |
 | **前端应用** | Vue 3 + TypeScript + Vite + Tailwind CSS | 虚拟滚动列表、灯箱/条漫双模阅读器、Pinia 状态管理、PWA 移动端适配 |
-| **数据存储** | PostgreSQL `17.5` (`pg_trgm`) | 复用 NAS 现有公共 PG 容器（`host.docker.internal:43637`，独立 `coshub` 库） |
-| **部署形态** | Docker Compose (`linux/amd64`) | 部署于 `/volume1/Develop/coshub`，遵循绿联 `ugacl` 规范（`user: "1000:10"`），端口 `38095` |
+| **离线 AI 引擎** | `Chinese-CLIP ViT-B/16 INT8` (`onnxruntime`) | 独立内网 Sidecar `coshub-ai`，读取本地 L1 缩略图实现中文以文搜图、相似构图推荐与 76 项中文视觉打标 |
+| **数据存储** | PostgreSQL `17.5` (`pg_trgm` + `BYTEA` 向量) | 复用 NAS 公共 PG 容器（`host.docker.internal:43637`），结合 Go 进程内 74MB 连续内存向量搜索引擎 |
+| **部署形态** | Docker Compose (`linux/amd64` 双容器) | 部署于 `/volume1/Develop/coshub`，遵循绿联 `ugacl` 规范（`user: "1000:10"`），端口 `38095` |
 
 ---
 
 ## 三、目录结构与交付状态
 
-当前已完成 **Phase 1（MVP 核心看图与扫描链路）**、**Phase 2（`v0.2.0` 三级收藏精选墙、阅读进度记忆、随机探索与推广垃圾清理）**、**Phase 3（`v0.3.0` 三槽位跟手丝滑横向滑动画轨、密码本管理与双层加密归档自动解压入库）** 与 **Phase 4（`v0.4.0` 原比例瀑布流、双页跨页画册、`Cmd+K` 全局命令面板、自定义精选画册、独立视频馆与转码拖拽、缓存 LRU/完整性体检/`dHash` 查重、定时巡检/元数据备份与隐私护盾）**，生产实例运行于绿联 NAS 内网高位端口 `http://192.168.9.6:38095`：
+当前已完成 **Phase 1（MVP 核心看图与扫描链路）**、**Phase 2（`v0.2.0` 三级收藏精选墙、阅读进度记忆、随机探索与推广垃圾清理）**、**Phase 3（`v0.3.0` 三槽位跟手丝滑横向滑动画轨、密码本管理与双层加密归档自动解压入库）**、**Phase 4（`v0.4.0` 原比例瀑布流、双页跨页画册、`Cmd+K` 全局命令面板、自定义精选画册、独立视频馆与转码拖拽、缓存 LRU/完整性体检/`dHash` 查重、定时巡检/元数据备份与隐私护盾）** 与 **Phase 5（`v0.5.0` 纯内网离线 Chinese-CLIP 视觉引擎：中文自然语言以文搜图、相似构图神图推荐、两阶段渐进向量化与 76 项中文视觉自动打标）**，生产实例运行于绿联 NAS 内网高位端口 `http://192.168.9.6:38095`：
 
 ```text
 coshub/
@@ -54,6 +55,10 @@ coshub/
 │   ├── 06-phase3-implementation-plan.md             # 第三阶段（Phase 3 丝滑滑动与双层自动解压）5 个子任务实施计划
 │   ├── 07-phase4-implementation-plan.md             # 第四阶段（Phase 4 视觉漫游、策展检索与深度治理）6 个子任务实施计划
 │   └── 08-phase5-implementation-plan.md             # 第五阶段（Phase 5 离线 AI 视觉增强：以文搜图/相似推荐/自动打标）4 个子任务实施计划
+├── ai-worker/                                       # 独立离线多模态 AI 推理 Sidecar (Python ONNX Runtime)
+│   ├── Dockerfile                                   # 轻量无 PyTorch 依赖镜像（遵循 user 1000:10）
+│   ├── app/                                         # Chinese-CLIP 双塔推理与 76 项中文写真分类词典
+│   └── scripts/download_model.py                    # 离线模型权重预拉取与体积校验脚本
 ├── backend/                                         # Go 1.23 后端工程目录
 │   ├── cmd/coshub/main.go                           # 服务启动入口与内置 -healthcheck 探针
 │   ├── internal/

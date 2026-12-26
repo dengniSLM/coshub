@@ -46,14 +46,14 @@ class EncodeTextRequest(BaseModel):
 
 class EncodeImagesRequest(BaseModel):
     relPaths: List[str] = Field(..., min_length=1, max_length=64)
-    topKTags: int = Field(default=6, ge=1, le=20)
-    minTagScore: float = Field(default=0.245, ge=0.1, le=0.95)
+    topKTags: int = Field(default=5, ge=1, le=20)
+    minTagScore: float = Field(default=0.29, ge=0.1, le=0.95)
 
 
 class ClassifyEmbeddingsRequest(BaseModel):
     embeddings: List[List[float]] = Field(..., min_length=1, max_length=512)
-    topKTags: int = Field(default=6, ge=1, le=20)
-    minTagScore: float = Field(default=0.245, ge=0.1, le=0.95)
+    topKTags: int = Field(default=5, ge=1, le=20)
+    minTagScore: float = Field(default=0.29, ge=0.1, le=0.95)
 
 
 @app.get("/health")

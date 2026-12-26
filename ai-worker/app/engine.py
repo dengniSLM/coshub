@@ -135,6 +135,7 @@ class ChineseClipOnnxEngine:
             sess_opts = ort.SessionOptions()
             sess_opts.intra_op_num_threads = self.omp_threads
             sess_opts.inter_op_num_threads = 1
+            sess_opts.enable_cpu_mem_arena = False
             sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
             sess = ort.InferenceSession(
@@ -148,10 +149,10 @@ class ChineseClipOnnxEngine:
             self._input_names = [inp.name for inp in sess.get_inputs()]
             self._output_names = [out.name for out in sess.get_outputs()]
             self.onnx_file_used = onnx_path.name
+            self.ready = True
 
             # 预编码全部 76 个中文写真视觉分类标签的多模板 Prompt Ensemble 原型向量
             self._tag_prototypes = self._build_taxonomy_prototypes()
-            self.ready = True
             self.status_message = "ok"
             logger.info(
                 "Chinese-CLIP 离线 ONNX 引擎加载完成: file=%s threads=%d inputs=%s outputs=%s tags=%d",
@@ -176,58 +177,72 @@ class ChineseClipOnnxEngine:
                 return name
         raise RuntimeError(f"ONNX 模型中未找到期望的输出张量 {preferred} (现有: {self._output_names})")
 
-    def encode_texts(self, texts: Sequence[str]) -> np.ndarray:
-        """将一批中文查询词编码为 [B, 512] L2 归一化 float32 语义向量。"""
+    def encode_texts(self, texts: Sequence[str], micro_batch: int = 16) -> np.ndarray:
+        """将一批中文查询词按微批次编码为 [B, 512] L2 归一化 float32 语义向量（避免大 Batch 峰值内存冲高）。"""
         if not self.ready and not self.try_load():
             raise RuntimeError(self.status_message)
         if not texts:
             return np.zeros((0, EMBEDDING_DIM), dtype=np.float32)
 
         cleaned = [t.strip() if t and t.strip() else "写真图片" for t in texts]
-        encodings = self._tokenizer.encode_batch(cleaned)
-
-        input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
-        attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
-        token_type_ids = np.array([e.type_ids for e in encodings], dtype=np.int64)
-
-        feeds: Dict[str, np.ndarray] = {}
-        if "input_ids" in self._input_names:
-            feeds["input_ids"] = input_ids
-        if "attention_mask" in self._input_names:
-            feeds["attention_mask"] = attention_mask
-        if "token_type_ids" in self._input_names:
-            feeds["token_type_ids"] = token_type_ids
-        if "pixel_values" in self._input_names:
-            feeds["pixel_values"] = self._dummy_pixel_values
-
         out_name = self._resolve_output_name("text_embeds", "text")
-        raw_embeds = self._session.run([out_name], feeds)[0]
-        return l2_normalize(raw_embeds)
+        chunks: List[np.ndarray] = []
 
-    def encode_pixel_batch(self, pixel_values: np.ndarray) -> np.ndarray:
-        """对预处理好的 [B, 3, 224, 224] 图像张量执行视觉塔推理并返回 [B, 512] L2 归一化向量。"""
+        step = max(1, int(micro_batch))
+        for start in range(0, len(cleaned), step):
+            sub = cleaned[start : start + step]
+            encodings = self._tokenizer.encode_batch(sub)
+
+            input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
+            attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
+            token_type_ids = np.array([e.type_ids for e in encodings], dtype=np.int64)
+
+            feeds: Dict[str, np.ndarray] = {}
+            if "input_ids" in self._input_names:
+                feeds["input_ids"] = input_ids
+            if "attention_mask" in self._input_names:
+                feeds["attention_mask"] = attention_mask
+            if "token_type_ids" in self._input_names:
+                feeds["token_type_ids"] = token_type_ids
+            if "pixel_values" in self._input_names:
+                feeds["pixel_values"] = self._dummy_pixel_values
+
+            raw_embeds = self._session.run([out_name], feeds)[0]
+            chunks.append(l2_normalize(raw_embeds))
+
+        return np.concatenate(chunks, axis=0)
+
+    def encode_pixel_batch(self, pixel_values: np.ndarray, micro_batch: int = 8) -> np.ndarray:
+        """对预处理好的 [B, 3, 224, 224] 图像张量按微批次执行视觉塔推理并返回 [B, 512] L2 归一化向量。"""
         if not self.ready and not self.try_load():
             raise RuntimeError(self.status_message)
         if pixel_values.shape[0] == 0:
             return np.zeros((0, EMBEDDING_DIM), dtype=np.float32)
 
-        feeds: Dict[str, np.ndarray] = {"pixel_values": pixel_values}
-        if "input_ids" in self._input_names:
-            feeds["input_ids"] = self._dummy_input_ids
-        if "attention_mask" in self._input_names:
-            feeds["attention_mask"] = self._dummy_attention_mask
-        if "token_type_ids" in self._input_names:
-            feeds["token_type_ids"] = self._dummy_token_type_ids
-
         out_name = self._resolve_output_name("image_embeds", "image")
-        raw_embeds = self._session.run([out_name], feeds)[0]
-        return l2_normalize(raw_embeds)
+        chunks: List[np.ndarray] = []
+        step = max(1, int(micro_batch))
+
+        for start in range(0, pixel_values.shape[0], step):
+            sub_px = pixel_values[start : start + step]
+            feeds: Dict[str, np.ndarray] = {"pixel_values": sub_px}
+            if "input_ids" in self._input_names:
+                feeds["input_ids"] = self._dummy_input_ids
+            if "attention_mask" in self._input_names:
+                feeds["attention_mask"] = self._dummy_attention_mask
+            if "token_type_ids" in self._input_names:
+                feeds["token_type_ids"] = self._dummy_token_type_ids
+
+            raw_embeds = self._session.run([out_name], feeds)[0]
+            chunks.append(l2_normalize(raw_embeds))
+
+        return np.concatenate(chunks, axis=0)
 
     def encode_cache_images(
         self,
         rel_paths: Sequence[str],
-        top_k_tags: int = 6,
-        min_tag_score: float = 0.245,
+        top_k_tags: int = 5,
+        min_tag_score: float = 0.29,
     ) -> Tuple[List[Dict[str, object]], Dict[str, str]]:
         """
         批量读取 CACHE_ROOT 下的 WebP/PNG 缩略图，一次 Batch ONNX 前向推理同时输出：
@@ -271,8 +286,8 @@ class ChineseClipOnnxEngine:
     def classify_embeddings(
         self,
         embeds: np.ndarray,
-        top_k: int = 6,
-        min_score: float = 0.245,
+        top_k: int = 5,
+        min_score: float = 0.29,
     ) -> List[List[Dict[str, object]]]:
         if not self.ready and not self.try_load():
             raise RuntimeError(self.status_message)

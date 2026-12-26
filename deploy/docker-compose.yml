@@ -15,6 +15,8 @@ services:
       - "${PORT:-38095}:38095"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      - coshub-ai
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - PORT=38095
@@ -26,6 +28,7 @@ services:
       - MAX_EXTRACT_WORKERS=${MAX_EXTRACT_WORKERS:-3}
       - MIN_FREE_DISK_PERCENT=${MIN_FREE_DISK_PERCENT:-10}
       - VAAPI_DEVICE=${VAAPI_DEVICE:-/dev/dri/renderD128}
+      - AI_WORKER_URL=${AI_WORKER_URL:-http://coshub-ai:38096}
       - DEFAULT_ARCHIVE_PASSWORDS=${DEFAULT_ARCHIVE_PASSWORDS:-}
     volumes:
       - ${HOST_MEDIA_ROOT:-/home/dengniSLM/Cosplay}:/data/cosplay
@@ -36,3 +39,26 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  coshub-ai:
+    image: local/coshub-ai:latest
+    container_name: coshub-ai
+    restart: unless-stopped
+    # 遵循绿联 NAS ugacl 权限铁律，且仅只读挂载衍生缓存卷，不映射宿主机端口（纯容器内网通信）
+    user: "1000:10"
+    cpus: ${AI_CPU_LIMIT:-3.5}
+    mem_limit: ${AI_MEM_LIMIT:-3g}
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - PORT=38096
+      - CACHE_ROOT=/app/cache
+      - AI_MODEL_DIR=/app/cache/models/chinese-clip-vit-b16-int8
+      - AI_OMP_THREADS=${AI_OMP_THREADS:-3}
+    volumes:
+      - ${HOST_CACHE_ROOT:-/volume1/Develop/coshub/cache}:/app/cache:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:38096/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
