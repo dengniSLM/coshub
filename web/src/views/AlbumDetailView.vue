@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -10,25 +10,33 @@ import {
   Image as ImageIcon,
   Play,
   FolderOpen,
+  FolderKanban,
   LayoutGrid,
   Heart,
   Pencil,
+  Check,
   CheckCircle2,
   RotateCcw,
   BookmarkCheck,
+  Download,
   Dices,
   X,
 } from '@lucide/vue'
 import {
+  batchSetMediaFavorite,
+  buildExportZipUrl,
   fetchAlbumDetail,
+  fetchCosers,
   fetchRandomAlbum,
   patchAlbum,
   toggleAlbumFavorite,
   toggleMediaFavorite,
   updateAlbumProgress,
   type AlbumDetail,
+  type Coser,
   type MediaItem,
 } from '@/api/client'
+import PlaylistPickerModal from '@/components/PlaylistPickerModal.vue'
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
 import WebtoonReader from '@/components/reader/WebtoonReader.vue'
 import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
@@ -63,12 +71,28 @@ const lastViewedFilteredIdx = ref<number | null>(null)
 const highlightedGridIdx = ref<number | null>(null)
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
 
-// 编辑套图元数据弹窗状态
+// 编辑套图元数据弹窗状态（含所属 Coser 划转）
 const showEditModal = ref(false)
 const editTheme = ref('')
 const editIssue = ref('')
 const editTagsText = ref('')
+const editCoserId = ref<number>(0)
+const allCosers = ref<Coser[]>([])
 const savingEdit = ref(false)
+
+// 多选批量策展与加入主题画册状态
+const batchMode = ref(false)
+const selectedMediaIds = reactive(new Set<number>())
+const showPlaylistModal = ref(false)
+const playlistTargetAlbumMode = ref(false)
+const bannerNotice = ref('')
+
+function showActionNotice(msg: string) {
+  bannerNotice.value = msg
+  setTimeout(() => {
+    if (bannerNotice.value === msg) bannerNotice.value = ''
+  }, 2800)
+}
 
 const BATCH_STEP = 120
 const visibleLimit = ref(BATCH_STEP)
@@ -108,6 +132,70 @@ const canContinueReading = computed(() => {
   return album.value.readStatus === 1 && album.value.lastReadIndex > 0
 })
 
+const favoriteMediaCountInAlbum = computed(() => {
+  if (!album.value) return 0
+  return album.value.mediaItems.filter((m) => m.isFavorite).length
+})
+
+function toggleBatchMode() {
+  batchMode.value = !batchMode.value
+  selectedMediaIds.clear()
+}
+
+function toggleSelectAllFiltered() {
+  if (selectedMediaIds.size === filteredItems.value.length) {
+    selectedMediaIds.clear()
+  } else {
+    for (const m of filteredItems.value) {
+      selectedMediaIds.add(m.id)
+    }
+  }
+}
+
+function handleGridCardClick(item: MediaItem, idxInFiltered: number) {
+  if (batchMode.value) {
+    if (selectedMediaIds.has(item.id)) {
+      selectedMediaIds.delete(item.id)
+    } else {
+      selectedMediaIds.add(item.id)
+    }
+    return
+  }
+  openReader('lightbox', idxInFiltered)
+}
+
+async function handleBatchFavoriteInAlbum(fav: boolean) {
+  const ids = Array.from(selectedMediaIds)
+  if (ids.length === 0 || !album.value) return
+  await batchSetMediaFavorite(ids, fav)
+  const idSet = new Set(ids)
+  for (const m of album.value.mediaItems) {
+    if (idSet.has(m.id)) {
+      m.isFavorite = fav
+    }
+  }
+  showActionNotice(fav ? `已将选定的 ${ids.length} 项加入精选墙` : `已取消 ${ids.length} 项的精选状态`)
+}
+
+function openAddWholeAlbumToPlaylist() {
+  playlistTargetAlbumMode.value = true
+  showPlaylistModal.value = true
+}
+
+function openAddSelectedToPlaylist() {
+  if (selectedMediaIds.size === 0) return
+  playlistTargetAlbumMode.value = false
+  showPlaylistModal.value = true
+}
+
+function handlePlaylistAddedNotice(name: string, count: number) {
+  showActionNotice(`已收入主题画册「${name}」（新增 ${count} 项）`)
+  if (!playlistTargetAlbumMode.value) {
+    batchMode.value = false
+    selectedMediaIds.clear()
+  }
+}
+
 watch([selectedSectionId, mediaTypeFilter], () => {
   visibleLimit.value = BATCH_STEP
 })
@@ -144,6 +232,8 @@ async function loadAlbum() {
     selectedSectionId.value = 'all'
     mediaTypeFilter.value = 'all'
     visibleLimit.value = BATCH_STEP
+    batchMode.value = false
+    selectedMediaIds.clear()
     syncMobileHeader()
     if (autoOpenMode && album.value.mediaItems.length > 0) {
       openReader(autoOpenMode, 0)
@@ -328,12 +418,21 @@ async function handleToggleGridMediaFav(item: MediaItem) {
   item.isFavorite = res.isFavorite
 }
 
-function openEditModal() {
+async function openEditModal() {
   if (!album.value) return
   editTheme.value = album.value.themeTitle
   editIssue.value = album.value.issueCode
   editTagsText.value = (album.value.tags || []).join(', ')
+  editCoserId.value = album.value.coserId
   showEditModal.value = true
+  if (allCosers.value.length === 0) {
+    try {
+      const res = await fetchCosers({ sort: 'name' })
+      allCosers.value = res.items
+    } catch {
+      // ignore coser list error
+    }
+  }
 }
 
 async function submitEdit() {
@@ -347,11 +446,14 @@ async function submitEdit() {
     album.value = await patchAlbum(album.value.id, {
       themeTitle: editTheme.value.trim(),
       issueCode: editIssue.value.trim(),
+      coserId: editCoserId.value > 0 ? editCoserId.value : undefined,
       tags,
     })
     uiSyncStore.patchAlbumCache(album.value.id, {
       themeTitle: album.value.themeTitle,
       issueCode: album.value.issueCode,
+      coserId: album.value.coserId,
+      coserName: album.value.coserName,
       isManualOverride: album.value.isManualOverride,
     })
     uiSyncStore.invalidateThemesCache()
@@ -537,6 +639,35 @@ onBeforeUnmount(() => {
                 <RotateCcw class="h-3.5 w-3.5" />
                 重置未读
               </button>
+
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-elevated px-2.5 py-1.5 text-xs text-zinc-300 hover:border-accent hover:text-accent"
+                title="将整套作品加入自定义主题画册"
+                @click="openAddWholeAlbumToPlaylist"
+              >
+                <FolderKanban class="h-3.5 w-3.5" />
+                入画册
+              </button>
+
+              <a
+                v-if="favoriteMediaCountInAlbum > 0"
+                :href="buildExportZipUrl({ albumId: album.id, favoritesOnly: true })"
+                class="inline-flex items-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20"
+                title="零临时文件流式打包下载本套内已点红心的精选原图"
+              >
+                <Download class="h-3.5 w-3.5" />
+                导出精选 ({{ favoriteMediaCountInAlbum }})
+              </a>
+
+              <a
+                :href="buildExportZipUrl({ albumId: album.id })"
+                class="inline-flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-elevated px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+                title="流式打包下载整套原文件 (.zip)"
+              >
+                <Download class="h-3.5 w-3.5" />
+                整套 ZIP
+              </a>
 
               <button
                 type="button"
@@ -744,6 +875,21 @@ onBeforeUnmount(() => {
 
           <button
             type="button"
+            class="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
+            :class="
+              batchMode
+                ? 'border-accent bg-accent/15 text-accent'
+                : 'border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600'
+            "
+            title="开启多选模式以批量精选、收入画册或打包下载原图"
+            @click="toggleBatchMode"
+          >
+            <Check class="h-3.5 w-3.5" />
+            <span>{{ batchMode ? '退出多选' : '多选' }}</span>
+          </button>
+
+          <button
+            type="button"
             class="inline-flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"
             title="切换缩略图列数密度"
             @click="denseGrid = !denseGrid"
@@ -752,6 +898,65 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </section>
+
+      <div
+        v-if="bannerNotice"
+        class="mt-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-300"
+      >
+        {{ bannerNotice }}
+      </div>
+
+      <!-- 多选批量策展与导出工具栏 -->
+      <div
+        v-if="batchMode"
+        class="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-accent/40 bg-accent/10 px-4 py-3 text-xs"
+      >
+        <div class="flex items-center gap-3">
+          <span class="font-semibold text-white">已勾选 {{ selectedMediaIds.size }} 项</span>
+          <button
+            type="button"
+            class="text-accent hover:underline"
+            @click="toggleSelectAllFiltered"
+          >
+            {{
+              selectedMediaIds.size === filteredItems.length
+                ? '取消全选'
+                : `全选当前列表 (${filteredItems.length})`
+            }}
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            :disabled="selectedMediaIds.size === 0"
+            class="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 font-medium text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-45"
+            @click="handleBatchFavoriteInAlbum(true)"
+          >
+            <Heart class="h-3.5 w-3.5 fill-current" />
+            <span>批量精选</span>
+          </button>
+
+          <button
+            type="button"
+            :disabled="selectedMediaIds.size === 0"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-1.5 font-semibold text-white transition hover:bg-accent-hover disabled:opacity-45"
+            @click="openAddSelectedToPlaylist"
+          >
+            <FolderKanban class="h-3.5 w-3.5" />
+            <span>收入画册</span>
+          </button>
+
+          <a
+            v-if="selectedMediaIds.size > 0"
+            :href="buildExportZipUrl({ albumId: album.id, mediaIds: Array.from(selectedMediaIds) })"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-card px-3.5 py-1.5 font-medium text-zinc-100 transition hover:border-accent hover:text-accent"
+          >
+            <Download class="h-3.5 w-3.5" />
+            <span>打包下载 (.zip)</span>
+          </a>
+        </div>
+      </div>
 
       <!-- 缩略图挑图画廊（支持原比例无裁切瀑布流与整齐 3:4 网格） -->
       <section class="mt-4">
@@ -773,12 +978,14 @@ onBeforeUnmount(() => {
               :data-grid-idx="entry.index"
               class="group relative w-full cursor-pointer overflow-hidden rounded-xl border transition hover:border-accent/80 hover:shadow-lg"
               :class="
-                highlightedGridIdx === entry.index
-                  ? 'border-accent ring-2 ring-accent ring-offset-2 ring-offset-canvas'
-                  : 'border-canvas-border'
+                batchMode && selectedMediaIds.has(entry.item.id)
+                  ? 'border-accent ring-2 ring-accent'
+                  : highlightedGridIdx === entry.index
+                    ? 'border-accent ring-2 ring-accent ring-offset-2 ring-offset-canvas'
+                    : 'border-canvas-border'
               "
               :style="masonryMediaBoxStyle(entry.item)"
-              @click="openReader('lightbox', entry.index)"
+              @click="handleGridCardClick(entry.item, entry.index)"
             >
               <img
                 :src="mediaThumbUrl(entry.item.id)"
@@ -789,6 +996,18 @@ onBeforeUnmount(() => {
               />
 
               <span
+                v-if="batchMode"
+                class="absolute left-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-md border shadow"
+                :class="
+                  selectedMediaIds.has(entry.item.id)
+                    ? 'border-accent bg-accent text-white'
+                    : 'border-white/40 bg-black/60 text-transparent'
+                "
+              >
+                <Check class="h-3 w-3" />
+              </span>
+              <span
+                v-else
                 class="absolute left-1.5 top-1.5 rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur-sm"
               >
                 {{ entry.index + 1 }}
@@ -842,12 +1061,14 @@ onBeforeUnmount(() => {
             :data-grid-idx="idx"
             class="group relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-xl border transition hover:border-accent/80 hover:shadow-lg"
             :class="
-              highlightedGridIdx === idx
-                ? 'border-accent ring-2 ring-accent ring-offset-2 ring-offset-canvas'
-                : 'border-canvas-border'
+              batchMode && selectedMediaIds.has(item.id)
+                ? 'border-accent ring-2 ring-accent'
+                : highlightedGridIdx === idx
+                  ? 'border-accent ring-2 ring-accent ring-offset-2 ring-offset-canvas'
+                  : 'border-canvas-border'
             "
             :style="{ backgroundColor: item.dominantColor || '#18181d' }"
-            @click="openReader('lightbox', idx)"
+            @click="handleGridCardClick(item, idx)"
           >
             <img
               :src="mediaThumbUrl(item.id)"
@@ -858,6 +1079,18 @@ onBeforeUnmount(() => {
             />
 
             <span
+              v-if="batchMode"
+              class="absolute left-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-md border shadow"
+              :class="
+                selectedMediaIds.has(item.id)
+                  ? 'border-accent bg-accent text-white'
+                  : 'border-white/40 bg-black/60 text-transparent'
+              "
+            >
+              <Check class="h-3 w-3" />
+            </span>
+            <span
+              v-else
               class="absolute left-1.5 top-1.5 rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur-sm"
             >
               {{ idx + 1 }}
@@ -1061,6 +1294,18 @@ onBeforeUnmount(() => {
               />
             </div>
 
+            <div v-if="allCosers.length > 0">
+              <label class="mb-1.5 block font-medium text-zinc-300">所属 Coser 归属</label>
+              <select
+                v-model.number="editCoserId"
+                class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+              >
+                <option v-for="c in allCosers" :key="c.id" :value="c.id">
+                  {{ c.codePrefix ? `#${c.codePrefix} ` : '' }}{{ c.name }}
+                </option>
+              </select>
+            </div>
+
             <div>
               <label class="mb-1.5 block font-medium text-zinc-300">自定义标签（逗号或空格分隔）</label>
               <input
@@ -1095,6 +1340,20 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+
+      <!-- 收入主题画册弹窗 -->
+      <PlaylistPickerModal
+        :open="showPlaylistModal"
+        :album-id="playlistTargetAlbumMode ? album.id : undefined"
+        :media-ids="playlistTargetAlbumMode ? undefined : Array.from(selectedMediaIds)"
+        :summary-label="
+          playlistTargetAlbumMode
+            ? `将整套《${album.themeTitle}》全部媒体收入画册`
+            : `将勾选的 ${selectedMediaIds.size} 项媒体收入画册`
+        "
+        @close="showPlaylistModal = false"
+        @added="handlePlaylistAddedNotice"
+      />
     </template>
 
     <!-- 移动端右下角单手拇指悬浮快捷胶囊（返回上一页 / 回到顶部） -->

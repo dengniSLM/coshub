@@ -268,11 +268,12 @@ UPDATE albums
 SET theme_title        = $2,
     issue_code         = $3,
     coser_id           = $4,
+    collection_id      = CASE WHEN $7 THEN NULL ELSE collection_id END,
     cover_media_id     = $5,
     is_manual_override = $6,
     updated_at         = NOW()
 WHERE id = $1;`
-	if _, err := tx.Exec(ctx, updSQL, albumID, theme, issue, coserID, coverID, manual); err != nil {
+	if _, err := tx.Exec(ctx, updSQL, albumID, theme, issue, coserID, coverID, manual, coserChanged); err != nil {
 		return AlbumDetail{}, err
 	}
 

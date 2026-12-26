@@ -22,6 +22,7 @@ import {
   Users,
   ExternalLink,
   Dices,
+  FolderKanban,
 } from '@lucide/vue'
 import {
   patchAlbum,
@@ -31,6 +32,7 @@ import {
   type AdjacentAlbumSummary,
   type MediaItem,
 } from '@/api/client'
+import PlaylistPickerModal from '@/components/PlaylistPickerModal.vue'
 import {
   formatBytes,
   formatDuration,
@@ -115,6 +117,7 @@ let stageResizeObserver: ResizeObserver | null = null
 const showControls = ref(true)
 const showFilmstrip = ref(true)
 const slideshowPlaying = ref(false)
+const showPlaylistPicker = ref(false)
 const toastMessage = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -950,6 +953,12 @@ function onKeyDown(e: KeyboardEvent) {
     case 'F':
       handleToggleFavorite()
       break
+    case 'l':
+    case 'L':
+      if (currentItem.value) {
+        showPlaylistPicker.value = true
+      }
+      break
     case 'o':
     case 'O':
       if (currentItem.value?.mediaType === 'image') {
@@ -1104,6 +1113,16 @@ onBeforeUnmount(() => {
         >
           <Heart class="h-3.5 w-3.5" :class="{ 'fill-current text-rose-400': currentItem.isFavorite }" />
           <span class="hidden sm:inline">{{ currentItem.isFavorite ? '已精选' : '精选' }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-accent hover:bg-accent/20 hover:text-white"
+          title="将当前画面收入自定义主题画册 (快捷键 L)"
+          @click="showPlaylistPicker = true"
+        >
+          <FolderKanban class="h-3.5 w-3.5" />
+          <span class="hidden sm:inline">入册</span>
         </button>
 
         <button
@@ -1610,5 +1629,15 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </footer>
+
+    <!-- 灯箱内一键收入主题画册弹窗 -->
+    <PlaylistPickerModal
+      v-if="currentItem"
+      :open="showPlaylistPicker"
+      :media-ids="[currentItem.id]"
+      :summary-label="`将「${currentItem.fileName}」收入主题画册`"
+      @close="showPlaylistPicker = false"
+      @added="(name) => showToast(`已收入主题画册「${name}」`)"
+    />
   </div>
 </template>

@@ -18,6 +18,7 @@ import {
   FolderKanban,
   Heart,
   Pencil,
+  Users,
   X,
   RefreshCw,
 } from '@lucide/vue'
@@ -27,11 +28,15 @@ import {
   fetchArchiveExtractJobs,
   fetchArchives,
   fetchCoserDetail,
+  fetchCosers,
   patchCoser,
+  promoteCollection,
   toggleCoserFavorite,
   type Album,
   type ArchivePackage,
   type ArchiveQueueStatus,
+  type Collection,
+  type Coser,
   type CoserDetail,
 } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
@@ -80,6 +85,62 @@ const editName = ref('')
 const editAliasesText = ref('')
 const editDesc = ref('')
 const savingEdit = ref(false)
+
+// 二级合集（子模特）一键独立拆分 / 划转合并状态
+const showPromoteModal = ref(false)
+const promoteMode = ref<'new' | 'merge'>('new')
+const promoteNewName = ref('')
+const promoteTargetCoserId = ref<number>(0)
+const allOtherCosers = ref<Coser[]>([])
+const promoting = ref(false)
+const promoteError = ref('')
+
+const activeSelectedCollection = computed<Collection | null>(() => {
+  if (!coser.value || selectedCollectionId.value === null) return null
+  return coser.value.collections.find((c) => c.id === selectedCollectionId.value) ?? null
+})
+
+async function openPromoteCollectionModal() {
+  const col = activeSelectedCollection.value
+  if (!col || !coser.value) return
+  promoteMode.value = 'new'
+  promoteNewName.value = col.name
+  promoteTargetCoserId.value = 0
+  promoteError.value = ''
+  showPromoteModal.value = true
+
+  try {
+    const res = await fetchCosers({ sort: 'name' })
+    allOtherCosers.value = res.items.filter((x) => x.id !== coser.value?.id)
+    if (allOtherCosers.value.length > 0) {
+      promoteTargetCoserId.value = allOtherCosers.value[0].id
+    }
+  } catch {
+    // ignore load failure
+  }
+}
+
+async function submitPromoteCollection() {
+  const col = activeSelectedCollection.value
+  if (!col || promoting.value) return
+  promoting.value = true
+  promoteError.value = ''
+  try {
+    const res = await promoteCollection(
+      col.id,
+      promoteMode.value === 'merge'
+        ? { targetCoserId: promoteTargetCoserId.value }
+        : { newCoserName: promoteNewName.value.trim() || col.name },
+    )
+    showPromoteModal.value = false
+    selectedCollectionId.value = null
+    router.push(`/cosers/${res.targetCoser.id}`)
+  } catch (err) {
+    promoteError.value = err instanceof Error ? err.message : '拆分合集失败'
+  } finally {
+    promoting.value = false
+  }
+}
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let queuePollTimer: ReturnType<typeof setInterval> | null = null
@@ -467,37 +528,50 @@ onBeforeUnmount(() => {
     <section v-if="activeTab === 'albums' && coser" class="mt-5">
       <div
         v-if="coser.collections.length > 0"
-        class="smooth-x-scroll mb-4 flex items-center gap-2 overflow-x-auto pb-1"
+        class="mb-4 flex flex-wrap items-center justify-between gap-2"
       >
-        <span class="inline-flex shrink-0 items-center gap-1 text-xs text-zinc-500">
-          <FolderKanban class="h-3.5 w-3.5" />
-          分类:
-        </span>
+        <div class="smooth-x-scroll flex items-center gap-2 overflow-x-auto pb-1">
+          <span class="inline-flex shrink-0 items-center gap-1 text-xs text-zinc-500">
+            <FolderKanban class="h-3.5 w-3.5" />
+            分类:
+          </span>
+          <button
+            type="button"
+            class="shrink-0 rounded-full px-3 py-1 text-xs font-medium transition"
+            :class="
+              selectedCollectionId === null
+                ? 'bg-accent text-white'
+                : 'border border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600'
+            "
+            @click="selectedCollectionId = null"
+          >
+            全部
+          </button>
+          <button
+            v-for="col in coser.collections"
+            :key="col.id"
+            type="button"
+            class="shrink-0 rounded-full px-3 py-1 text-xs font-medium transition"
+            :class="
+              selectedCollectionId === col.id
+                ? 'bg-accent text-white'
+                : 'border border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600'
+            "
+            @click="selectedCollectionId = col.id"
+          >
+            {{ col.name }}
+          </button>
+        </div>
+
         <button
+          v-if="activeSelectedCollection"
           type="button"
-          class="shrink-0 rounded-full px-3 py-1 text-xs font-medium transition"
-          :class="
-            selectedCollectionId === null
-              ? 'bg-accent text-white'
-              : 'border border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600'
-          "
-          @click="selectedCollectionId = null"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 text-xs font-medium text-amber-300 transition hover:bg-amber-400/20"
+          title="将该二级合集（子模特）一键提拔拆分为独立 Coser 或划转合并至其他 Coser"
+          @click="openPromoteCollectionModal"
         >
-          全部
-        </button>
-        <button
-          v-for="col in coser.collections"
-          :key="col.id"
-          type="button"
-          class="shrink-0 rounded-full px-3 py-1 text-xs font-medium transition"
-          :class="
-            selectedCollectionId === col.id
-              ? 'bg-accent text-white'
-              : 'border border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600'
-          "
-          @click="selectedCollectionId = col.id"
-        >
-          {{ col.name }}
+          <Users class="h-3.5 w-3.5" />
+          <span>独立 / 划转「{{ activeSelectedCollection.name }}」</span>
         </button>
       </div>
 
@@ -756,6 +830,104 @@ onBeforeUnmount(() => {
             @click="submitEdit"
           >
             {{ savingEdit ? '保存中...' : '保存修改' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 二级子模特合集一键独立拆分 / 划转合并模态框 -->
+    <div
+      v-if="showPromoteModal && activeSelectedCollection"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      @click.self="showPromoteModal = false"
+    >
+      <div class="w-full max-w-md rounded-2xl border border-canvas-border bg-canvas-card p-6 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-semibold text-white">
+            拆分或划转合集「{{ activeSelectedCollection.name }}」
+          </h3>
+          <button
+            type="button"
+            class="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+            @click="showPromoteModal = false"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <p class="mt-2 text-xs leading-relaxed text-zinc-400">
+          不移动物理磁盘目录（<span class="font-mono text-zinc-300">{{ activeSelectedCollection.relPath }}</span>），直接将该分类下的全部作品提拔为独立 Coser 或合并至已有 Coser，自动开启重扫保护。
+        </p>
+
+        <div
+          v-if="promoteError"
+          class="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+        >
+          {{ promoteError }}
+        </div>
+
+        <div class="mt-4 space-y-4 text-xs">
+          <div class="grid grid-cols-2 gap-2 rounded-xl border border-canvas-border bg-canvas-elevated p-1">
+            <button
+              type="button"
+              class="rounded-lg py-2 font-medium transition"
+              :class="promoteMode === 'new' ? 'bg-accent text-white' : 'text-zinc-400 hover:text-white'"
+              @click="promoteMode = 'new'"
+            >
+              独立为新 Coser
+            </button>
+            <button
+              type="button"
+              :disabled="allOtherCosers.length === 0"
+              class="rounded-lg py-2 font-medium transition disabled:opacity-40"
+              :class="promoteMode === 'merge' ? 'bg-accent text-white' : 'text-zinc-400 hover:text-white'"
+              @click="promoteMode = 'merge'"
+            >
+              合并至已有 Coser
+            </button>
+          </div>
+
+          <div v-if="promoteMode === 'new'">
+            <label class="mb-1.5 block font-medium text-zinc-300">独立 Coser 显示名称</label>
+            <input
+              v-model="promoteNewName"
+              type="text"
+              class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+            />
+          </div>
+
+          <div v-else>
+            <label class="mb-1.5 block font-medium text-zinc-300">选择目标 Coser</label>
+            <select
+              v-model.number="promoteTargetCoserId"
+              class="w-full rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-sm text-white outline-none focus:border-accent"
+            >
+              <option v-for="c in allOtherCosers" :key="c.id" :value="c.id">
+                {{ c.codePrefix ? `#${c.codePrefix} ` : '' }}{{ c.name }} ({{ c.albumCount }} 套)
+              </option>
+            </select>
+          </div>
+        </div>
+
+        <div class="mt-6 flex justify-end gap-2.5">
+          <button
+            type="button"
+            class="rounded-xl border border-canvas-border px-4 py-2 text-xs text-zinc-300"
+            @click="showPromoteModal = false"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            :disabled="
+              promoting ||
+              (promoteMode === 'new' && !promoteNewName.trim()) ||
+              (promoteMode === 'merge' && !promoteTargetCoserId)
+            "
+            class="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+            @click="submitPromoteCollection"
+          >
+            {{ promoting ? '正在迁移...' : '确认并跳转' }}
           </button>
         </div>
       </div>

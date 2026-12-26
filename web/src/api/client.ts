@@ -289,6 +289,31 @@ export interface FavoriteMediaListResponse {
   total: number
 }
 
+export interface Playlist {
+  id: number
+  name: string
+  description: string
+  coverMediaId: number | null
+  previewMediaIds?: number[]
+  itemCount: number
+  imageCount: number
+  videoCount: number
+  totalSizeBytes: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PlaylistDetail extends Playlist {
+  items: MediaWithContext[]
+  total: number
+}
+
+export interface PromoteCollectionResult {
+  targetCoser: CoserDetail
+  movedAlbumCount: number
+  sourceCoserId: number
+}
+
 export interface JunkCleanupResponse {
   deletedCount: number
   freedBytes: number
@@ -516,6 +541,132 @@ export function fetchFavoriteMedia(params?: {
   if (params?.offset) sp.set('offset', String(params.offset))
   const qs = sp.toString()
   return requestJSON<FavoriteMediaListResponse>(`/api/v1/favorites/media${qs ? `?${qs}` : ''}`)
+}
+
+export function batchSetMediaFavorite(
+  mediaIds: number[],
+  favorite = true,
+): Promise<{ updatedCount: number; isFavorite: boolean }> {
+  return requestJSON<{ updatedCount: number; isFavorite: boolean }>(
+    '/api/v1/favorites/media/batch',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mediaIds, favorite }),
+    },
+  )
+}
+
+export function fetchPlaylists(): Promise<{ items: Playlist[]; total: number }> {
+  return requestJSON<{ items: Playlist[]; total: number }>('/api/v1/playlists')
+}
+
+export function createPlaylist(body: {
+  name: string
+  description?: string
+}): Promise<Playlist> {
+  return requestJSON<Playlist>('/api/v1/playlists', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function fetchPlaylistDetail(
+  id: number,
+  params?: {
+    mediaType?: 'image' | 'video' | ''
+    sort?: 'recent' | 'random'
+    limit?: number
+    offset?: number
+  },
+): Promise<PlaylistDetail> {
+  const sp = new URLSearchParams()
+  if (params?.mediaType) sp.set('mediaType', params.mediaType)
+  if (params?.sort) sp.set('sort', params.sort)
+  if (params?.limit) sp.set('limit', String(params.limit))
+  if (params?.offset) sp.set('offset', String(params.offset))
+  const qs = sp.toString()
+  return requestJSON<PlaylistDetail>(`/api/v1/playlists/${id}${qs ? `?${qs}` : ''}`)
+}
+
+export function patchPlaylist(
+  id: number,
+  body: {
+    name?: string
+    description?: string
+    coverMediaId?: number
+  },
+): Promise<Playlist> {
+  return requestJSON<Playlist>(`/api/v1/playlists/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function deletePlaylist(id: number): Promise<{ deletedId: number }> {
+  return requestJSON<{ deletedId: number }>(`/api/v1/playlists/${id}`, {
+    method: 'DELETE',
+  })
+}
+
+export function addPlaylistItems(
+  playlistId: number,
+  body: { mediaIds?: number[]; albumId?: number },
+): Promise<{ addedCount: number; playlist: Playlist }> {
+  return requestJSON<{ addedCount: number; playlist: Playlist }>(
+    `/api/v1/playlists/${playlistId}/items`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  )
+}
+
+export function removePlaylistItems(
+  playlistId: number,
+  mediaIds: number[],
+): Promise<{ removedCount: number; playlist: Playlist }> {
+  return requestJSON<{ removedCount: number; playlist: Playlist }>(
+    `/api/v1/playlists/${playlistId}/items`,
+    {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mediaIds }),
+    },
+  )
+}
+
+export function promoteCollection(
+  collectionId: number,
+  body: { targetCoserId?: number; newCoserName?: string },
+): Promise<PromoteCollectionResult> {
+  return requestJSON<PromoteCollectionResult>(
+    `/api/v1/collections/${collectionId}/promote`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  )
+}
+
+export function buildExportZipUrl(params: {
+  albumId?: number
+  playlistId?: number
+  mediaIds?: number[]
+  favoritesOnly?: boolean
+}): string {
+  const sp = new URLSearchParams()
+  if (params.albumId) sp.set('albumId', String(params.albumId))
+  if (params.playlistId) sp.set('playlistId', String(params.playlistId))
+  if (params.favoritesOnly) sp.set('favoritesOnly', 'true')
+  if (params.mediaIds && params.mediaIds.length > 0) {
+    sp.set('mediaIds', params.mediaIds.slice(0, 800).join(','))
+  }
+  return `/api/v1/export/zip?${sp.toString()}`
 }
 
 export function triggerLibraryScan(

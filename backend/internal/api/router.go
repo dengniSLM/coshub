@@ -91,6 +91,7 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Get("/cosers/{id}", srv.handleGetCoserDetail)
 		apiRouter.Patch("/cosers/{id}", srv.handlePatchCoser)
 		apiRouter.Post("/cosers/{id}/favorite", srv.handleToggleCoserFavorite)
+		apiRouter.Post("/collections/{id}/promote", srv.handlePromoteCollection)
 
 		apiRouter.Get("/albums", srv.handleListAlbums)
 		apiRouter.Get("/albums/{id}", srv.handleGetAlbumDetail)
@@ -106,6 +107,18 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Put("/media/{id}/progress", srv.handleUpdateMediaProgress)
 
 		apiRouter.Get("/favorites/media", srv.handleListFavoriteMedia)
+		apiRouter.Post("/favorites/media/batch", srv.handleBatchMediaFavorite)
+
+		apiRouter.Get("/playlists", srv.handleListPlaylists)
+		apiRouter.Post("/playlists", srv.handleCreatePlaylist)
+		apiRouter.Get("/playlists/{id}", srv.handleGetPlaylistDetail)
+		apiRouter.Patch("/playlists/{id}", srv.handlePatchPlaylist)
+		apiRouter.Delete("/playlists/{id}", srv.handleDeletePlaylist)
+		apiRouter.Post("/playlists/{id}/items", srv.handleAddPlaylistItems)
+		apiRouter.Delete("/playlists/{id}/items", srv.handleRemovePlaylistItems)
+
+		apiRouter.Get("/export/zip", srv.handleExportMediaZip)
+		apiRouter.Post("/export/zip", srv.handleExportMediaZip)
 
 		apiRouter.Post("/library/scan", srv.handleTriggerScan)
 		apiRouter.Get("/library/status", srv.handleLibraryStatus)
