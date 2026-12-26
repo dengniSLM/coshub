@@ -339,7 +339,7 @@ func (s *Store) RefreshAggregatesAndDefaults(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 
-// UpdateMediaThumbResult 回写缩略图生成结果与探测到的音视频/宽高元数据
+// UpdateMediaThumbResult 回写缩略图生成结果与探测到的音视频/宽高/dHash 视觉感知哈希元数据
 func (s *Store) UpdateMediaThumbResult(ctx context.Context, upd MediaThumbUpdate) error {
 	const q = `
 UPDATE media_items
@@ -352,12 +352,13 @@ SET
     audio_codec     = CASE WHEN $7 <> '' THEN $7 ELSE audio_codec END,
     needs_transcode = $8,
     thumb_rel_path  = $9,
-    thumb_status    = $10
+    thumb_status    = $10,
+    dhash           = CASE WHEN $11 <> 0 THEN $11 ELSE dhash END
 WHERE id = $1;`
 	_, err := s.pool.Exec(ctx, q,
 		upd.MediaID, upd.Width, upd.Height, upd.DominantColor,
 		upd.DurationSec, upd.VideoCodec, upd.AudioCodec,
-		upd.NeedsTranscode, upd.ThumbRelPath, upd.ThumbStatus,
+		upd.NeedsTranscode, upd.ThumbRelPath, upd.ThumbStatus, upd.DHash,
 	)
 	return err
 }

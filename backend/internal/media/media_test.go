@@ -26,11 +26,15 @@ func TestProcessorImageThumbAndPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 生成一张 2400x1600 的大红调测试 JPEG
+	// 生成一张 2400x1600 的大红调明暗中心高光测试 JPEG（同时验证主色调提取与非零 64-bit dHash）
 	img := image.NewRGBA(image.Rect(0, 0, 2400, 1600))
 	for y := 0; y < 1600; y++ {
 		for x := 0; x < 2400; x++ {
-			img.Set(x, y, color.RGBA{R: 220, G: 60, B: 80, A: 255})
+			rVal := uint8(230)
+			if x > 1200 {
+				rVal = uint8(170)
+			}
+			img.Set(x, y, color.RGBA{R: rVal, G: 50, B: 70, A: 255})
 		}
 	}
 	f, err := os.Create(srcAbs)
@@ -68,12 +72,15 @@ func TestProcessorImageThumbAndPreview(t *testing.T) {
 	if upd.DominantColor == "" || upd.DominantColor == "#18181d" {
 		t.Fatalf("期望提取出有效主色调，实际获得 %s", upd.DominantColor)
 	}
+	if upd.DHash == 0 {
+		t.Fatalf("期望生成缩略图时同步计算出非零 64-bit dHash 视觉指纹")
+	}
 
 	previewAbs, err := proc.EnsurePreview(ctx, item)
 	if err != nil {
 		t.Fatalf("EnsurePreview 失败: %v", err)
 	}
-	pw, ph, _ := inspectDerivativeImage(previewAbs)
+	pw, ph, _, _ := inspectDerivativeImage(previewAbs)
 	if pw != 1920 || ph != 1280 {
 		t.Fatalf("期望预览图等比缩放到 1920x1280，实际获得 %dx%d", pw, ph)
 	}

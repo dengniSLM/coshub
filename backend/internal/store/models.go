@@ -273,6 +273,7 @@ type MediaThumbUpdate struct {
 	Width          int
 	Height         int
 	DominantColor  string
+	DHash          int64
 	DurationSec    float64
 	VideoCodec     string
 	AudioCodec     string

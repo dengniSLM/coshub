@@ -358,6 +358,104 @@ export interface JunkCleanupResponse {
   skippedErrors: string[] | null
 }
 
+export interface CacheUsageStats {
+  cacheRoot: string
+  thumbFiles: number
+  thumbBytes: number
+  previewFiles: number
+  previewBytes: number
+  totalFiles: number
+  totalBytes: number
+}
+
+export interface CacheCleanupResult {
+  deletedFiles: number
+  freedBytes: number
+  usageAfter: CacheUsageStats
+}
+
+export interface IntegrityIssueItem {
+  albumId: number
+  coserId: number
+  coserName: string
+  issueCode: string
+  themeTitle: string
+  relPath: string
+  declaredSpec: string
+  declaredImages: number
+  declaredVideos: number
+  actualImages: number
+  actualVideos: number
+  coverMediaId: number | null
+  issueType: 'empty' | 'missing_images' | 'missing_videos' | 'missing_both' | string
+  summary: string
+}
+
+export interface IntegrityReportResponse {
+  checkedAlbums: number
+  emptyCount: number
+  missingImagesCount: number
+  missingVideosCount: number
+  items: IntegrityIssueItem[]
+}
+
+export interface DuplicateAlbumCandidate {
+  id: number
+  coserId: number
+  coserName: string
+  issueCode: string
+  themeTitle: string
+  relPath: string
+  coverMediaId: number | null
+  imageCount: number
+  videoCount: number
+  totalSizeBytes: number
+}
+
+export interface AlbumDuplicateGroup {
+  reason: string
+  matchKey: string
+  albums: DuplicateAlbumCandidate[]
+}
+
+export interface MediaDuplicateGroup {
+  dhashHex: string
+  items: MediaWithContext[]
+}
+
+export interface DuplicatesReportResponse {
+  totalImages: number
+  hashedImages: number
+  albumGroups: AlbumDuplicateGroup[]
+  visualMediaGroups: MediaDuplicateGroup[]
+}
+
+export interface ArchiveInspectEntry {
+  path: string
+  sizeBytes: number
+  isDir: boolean
+  encrypted: boolean
+  category: 'image' | 'video' | 'archive' | 'junk' | 'folder' | 'other' | string
+}
+
+export interface ArchiveInspectResult {
+  archiveId: number
+  fileName: string
+  relPath: string
+  detectedFormat: string
+  headerEncrypted: boolean
+  unlockRequired: boolean
+  contentEncrypted: boolean
+  totalFiles: number
+  totalFolders: number
+  unpackedBytes: number
+  mediaCount: number
+  nestedArchiveCount: number
+  junkCount: number
+  entriesTruncated: boolean
+  entries: ArchiveInspectEntry[]
+}
+
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
   if (!res.ok) {
@@ -753,10 +851,57 @@ export function fetchArchives(
   return requestJSON<{ items: ArchivePackage[]; total: number }>(`/api/v1/library/archives${qs}`)
 }
 
+export function inspectArchiveContents(
+  archiveId: number,
+  password?: string,
+): Promise<ArchiveInspectResult> {
+  const sp = new URLSearchParams()
+  if (password && password.trim()) sp.set('password', password.trim())
+  const qs = sp.toString()
+  return requestJSON<ArchiveInspectResult>(
+    `/api/v1/library/archives/${archiveId}/inspect${qs ? `?${qs}` : ''}`,
+  )
+}
+
+export function fetchCacheUsage(): Promise<CacheUsageStats> {
+  return requestJSON<CacheUsageStats>('/api/v1/library/cache')
+}
+
+export function pruneCache(body: {
+  mode: 'orphans' | 'previews_lru'
+  maxKeepBytes?: number
+}): Promise<CacheCleanupResult> {
+  return requestJSON<CacheCleanupResult>('/api/v1/library/cache/prune', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function fetchIntegrityReport(): Promise<IntegrityReportResponse> {
+  return requestJSON<IntegrityReportResponse>('/api/v1/library/integrity')
+}
+
+export function fetchDuplicatesReport(): Promise<DuplicatesReportResponse> {
+  return requestJSON<DuplicatesReportResponse>('/api/v1/library/duplicates')
+}
+
+export function backfillDHash(limit = 800): Promise<{
+  processedCount: number
+  computedCount: number
+  hasMore: boolean
+}> {
+  return requestJSON<{ processedCount: number; computedCount: number; hasMore: boolean }>(
+    `/api/v1/library/dhash/backfill?limit=${limit}`,
+    { method: 'POST' },
+  )
+}
+
 export function enqueueArchiveExtraction(body: {
   ids?: number[]
   coserId?: number
   all?: boolean
+  needPasswordOnly?: boolean
   password?: string
   savePassword?: boolean
   deleteSource?: boolean

@@ -13,8 +13,20 @@ import {
   KeyRound,
   Check,
   Archive,
+  Eye,
+  Folder,
+  Film,
+  Image as ImageIcon,
+  FileWarning,
+  Lock,
 } from '@lucide/vue'
-import type { ActiveArchiveJob, ArchivePackage, ArchiveQueueStatus } from '@/api/client'
+import {
+  inspectArchiveContents,
+  type ActiveArchiveJob,
+  type ArchiveInspectResult,
+  type ArchivePackage,
+  type ArchiveQueueStatus,
+} from '@/api/client'
 import ArchiveTreeNode from '@/components/ArchiveTreeNode.vue'
 import {
   buildArchiveTree,
@@ -60,6 +72,36 @@ const initializedDefaultExpand = ref(false)
 
 // 大目录节点一键批量解压轻量确认弹窗
 const confirmNodeTarget = ref<ArchiveTreeFolder | null>(null)
+
+// 免解压 1 秒嗅探压缩包内目录清单弹窗状态
+const inspectTarget = ref<ArchivePackage | null>(null)
+const inspectLoading = ref(false)
+const inspectError = ref('')
+const inspectData = ref<ArchiveInspectResult | null>(null)
+const inspectTempPwd = ref('')
+
+async function openInspectModal(arch: ArchivePackage, overridePwd?: string) {
+  inspectTarget.value = arch
+  inspectLoading.value = true
+  inspectError.value = ''
+  if (!overridePwd) {
+    inspectData.value = null
+    inspectTempPwd.value = ''
+  }
+  try {
+    inspectData.value = await inspectArchiveContents(arch.id, overridePwd)
+  } catch (err) {
+    inspectError.value = err instanceof Error ? err.message : '读取压缩包目录失败'
+  } finally {
+    inspectLoading.value = false
+  }
+}
+
+function closeInspectModal() {
+  inspectTarget.value = null
+  inspectData.value = null
+  inspectError.value = ''
+}
 
 const activeJobMap = computed(() => {
   const m = new Map<number, ActiveArchiveJob>()
@@ -506,6 +548,7 @@ function handleExtractSelectedBatch() {
           @extract-node="handleRequestExtractNode"
           @extract-single="handleExtractSingle"
           @prompt-password="emit('promptPassword', $event)"
+          @inspect-archive="openInspectModal"
         />
 
         <!-- 顶层直属无子文件夹包裹的散落归档包（如有） -->
@@ -646,25 +689,36 @@ function handleExtractSelectedBatch() {
                   </span>
                 </td>
                 <td class="px-4 py-3 text-right">
-                  <button
-                    v-if="arch.status === 'NEED_PASSWORD'"
-                    type="button"
-                    class="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500 hover:text-zinc-950"
-                    @click="emit('promptPassword', arch)"
-                  >
-                    <KeyRound class="h-3 w-3" />
-                    输密重试
-                  </button>
-                  <button
-                    v-else
-                    type="button"
-                    :disabled="isPkgRunningOrQueued(arch) || submitting"
-                    class="inline-flex items-center gap-1 rounded-lg border border-canvas-border bg-canvas-elevated px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-accent hover:bg-accent hover:text-white disabled:opacity-40"
-                    @click="handleExtractSingle(arch)"
-                  >
-                    <Play class="h-3 w-3" />
-                    解压
-                  </button>
+                  <div class="inline-flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      class="rounded-lg border border-canvas-border bg-canvas-elevated p-1.5 text-zinc-400 transition hover:border-zinc-600 hover:text-white"
+                      title="免解压预览包内清单"
+                      @click="openInspectModal(arch)"
+                    >
+                      <Eye class="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      v-if="arch.status === 'NEED_PASSWORD'"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500 hover:text-zinc-950"
+                      @click="emit('promptPassword', arch)"
+                    >
+                      <KeyRound class="h-3 w-3" />
+                      输密重试
+                    </button>
+                    <button
+                      v-else
+                      type="button"
+                      :disabled="isPkgRunningOrQueued(arch) || submitting"
+                      class="inline-flex items-center gap-1 rounded-lg border border-canvas-border bg-canvas-elevated px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-accent hover:bg-accent hover:text-white disabled:opacity-40"
+                      @click="handleExtractSingle(arch)"
+                    >
+                      <Play class="h-3 w-3" />
+                      解压
+                    </button>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -721,6 +775,184 @@ function handleExtractSelectedBatch() {
               @click="confirmExtractLargeNode"
             >
               确认解压此节点 ({{ confirmNodeTarget.extractableIds.length }})
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 免解压 1 秒嗅探压缩包内目录清单弹窗 -->
+      <div
+        v-if="inspectTarget"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        @click.self="closeInspectModal"
+      >
+        <div
+          class="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-canvas-border bg-canvas-card shadow-2xl"
+        >
+          <div class="flex items-start justify-between gap-3 border-b border-canvas-border px-5 py-4">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-amber-300">
+                  {{ inspectTarget.detectedFormat }}
+                </span>
+                <h3 class="truncate font-mono text-sm font-semibold text-white sm:text-base">
+                  {{ inspectTarget.fileName }}
+                </h3>
+              </div>
+              <p class="mt-1 truncate font-mono text-xs text-zinc-400">
+                {{ inspectTarget.relPath }} ({{ formatBytes(inspectTarget.totalSizeBytes) }})
+              </p>
+            </div>
+
+            <button
+              type="button"
+              class="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+              @click="closeInspectModal"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+
+          <div class="flex-1 overflow-y-auto p-5 text-xs">
+            <div v-if="inspectLoading" class="py-12 text-center text-zinc-400">
+              <RefreshCw class="mx-auto mb-2 h-5 w-5 animate-spin text-accent" />
+              正在免解压读取归档目录头...
+            </div>
+
+            <div
+              v-else-if="inspectError"
+              class="rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-rose-300"
+            >
+              {{ inspectError }}
+            </div>
+
+            <template v-else-if="inspectData">
+              <!-- 文件名头已加密且密码本尚未命中：直接弹窗内输入密码重试预览 -->
+              <div
+                v-if="inspectData.unlockRequired"
+                class="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4"
+              >
+                <div class="flex items-center gap-2 font-semibold text-amber-200">
+                  <Lock class="h-4 w-4 text-amber-300" />
+                  <span>该归档开启了文件名头加密，当前密码本未命中</span>
+                </div>
+                <p class="mt-1 text-zinc-300">
+                  输入密码即可立即解密查看包内真实目录清单：
+                </p>
+                <div class="mt-3 flex gap-2">
+                  <input
+                    v-model="inspectTempPwd"
+                    type="text"
+                    placeholder="输入密码试探..."
+                    class="flex-1 rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-xs text-white outline-none focus:border-accent"
+                    @keydown.enter="openInspectModal(inspectTarget, inspectTempPwd)"
+                  />
+                  <button
+                    type="button"
+                    :disabled="!inspectTempPwd.trim()"
+                    class="rounded-xl bg-accent px-4 py-2 font-semibold text-white disabled:opacity-50"
+                    @click="openInspectModal(inspectTarget, inspectTempPwd)"
+                  >
+                    解密预览
+                  </button>
+                </div>
+              </div>
+
+              <template v-else>
+                <!-- 包内结构诊断摘要 -->
+                <div class="mb-4 flex flex-wrap items-center gap-2">
+                  <span class="rounded-lg bg-canvas-elevated px-2.5 py-1 text-zinc-200">
+                    共 <strong class="text-white">{{ inspectData.totalFiles }}</strong> 个文件 · 解压后
+                    <strong class="font-mono text-white">{{ formatBytes(inspectData.unpackedBytes) }}</strong>
+                  </span>
+                  <span
+                    v-if="inspectData.mediaCount > 0"
+                    class="rounded-lg bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-300"
+                  >
+                    直属媒体 {{ inspectData.mediaCount }} 项
+                  </span>
+                  <span
+                    v-if="inspectData.nestedArchiveCount > 0"
+                    class="rounded-lg bg-amber-500/20 px-2.5 py-1 font-medium text-amber-300"
+                  >
+                    内含 {{ inspectData.nestedArchiveCount }} 个第 2 层嵌套压缩包（自动双层剥壳）
+                  </span>
+                  <span
+                    v-if="inspectData.junkCount > 0"
+                    class="rounded-lg bg-rose-500/15 px-2.5 py-1 text-rose-300"
+                  >
+                    含 {{ inspectData.junkCount }} 个广告垃圾（解压时自动剔除）
+                  </span>
+                  <span
+                    v-if="inspectData.contentEncrypted"
+                    class="inline-flex items-center gap-1 rounded-lg bg-zinc-800 px-2.5 py-1 text-zinc-300"
+                  >
+                    <Lock class="h-3 w-3 text-amber-300" />
+                    加密归档
+                  </span>
+                </div>
+
+                <!-- 文件清单表格 -->
+                <div class="overflow-hidden rounded-xl border border-canvas-border bg-canvas-elevated">
+                  <div class="divide-y divide-canvas-border/60">
+                    <div
+                      v-for="(ent, eIdx) in inspectData.entries"
+                      :key="`${eIdx}-${ent.path}`"
+                      class="flex items-center justify-between gap-3 px-3.5 py-2"
+                    >
+                      <div class="flex min-w-0 flex-1 items-center gap-2">
+                        <Folder v-if="ent.category === 'folder'" class="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <ImageIcon v-else-if="ent.category === 'image'" class="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                        <Film v-else-if="ent.category === 'video'" class="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        <Archive v-else-if="ent.category === 'archive'" class="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        <FileWarning v-else-if="ent.category === 'junk'" class="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                        <span
+                          class="truncate font-mono"
+                          :class="
+                            ent.category === 'junk'
+                              ? 'text-rose-300/80 line-through'
+                              : ent.category === 'archive'
+                                ? 'font-semibold text-amber-200'
+                                : 'text-zinc-200'
+                          "
+                          :title="ent.path"
+                        >
+                          {{ ent.path }}
+                        </span>
+                      </div>
+                      <span v-if="!ent.isDir" class="shrink-0 font-mono text-[11px] text-zinc-400">
+                        {{ formatBytes(ent.sizeBytes) }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <p v-if="inspectData.entriesTruncated" class="mt-2 text-center text-[11px] text-zinc-500">
+                  仅展示前 {{ inspectData.entries.length }} 条目录项（共 {{ inspectData.totalFiles }} 个文件）
+                </p>
+              </template>
+            </template>
+          </div>
+
+          <div class="flex items-center justify-end gap-2.5 border-t border-canvas-border px-5 py-3.5">
+            <button
+              type="button"
+              class="rounded-xl border border-canvas-border px-4 py-2 text-xs text-zinc-300 hover:border-zinc-600"
+              @click="closeInspectModal"
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              :disabled="isPkgRunningOrQueued(inspectTarget) || submitting"
+              class="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-45"
+              @click="
+                handleExtractSingle(inspectTarget);
+                closeInspectModal()
+              "
+            >
+              <Play class="h-3.5 w-3.5" />
+              <span>立即入队解压</span>
             </button>
           </div>
         </div>

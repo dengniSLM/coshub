@@ -15,9 +15,14 @@ import {
   Plus,
   ExternalLink,
   History,
+  HardDrive,
+  ShieldCheck,
+  Copy,
+  Sparkles,
   X,
 } from '@lucide/vue'
 import {
+  backfillDHash,
   cancelArchiveExtraction,
   deleteArchivePassword,
   deleteJunkFiles,
@@ -25,20 +30,36 @@ import {
   fetchArchiveExtractJobs,
   fetchArchivePasswords,
   fetchArchives,
+  fetchCacheUsage,
+  fetchDuplicatesReport,
+  fetchIntegrityReport,
   fetchJunkFiles,
   fetchLibraryStatus,
   patchArchivePassword,
+  pruneCache,
   triggerLibraryScan,
   upsertArchivePassword,
   type ArchiveExtractionLog,
   type ArchivePackage,
   type ArchivePassword,
   type ArchiveQueueStatus,
+  type CacheUsageStats,
+  type DuplicatesReportResponse,
+  type IntegrityReportResponse,
   type JunkFile,
   type LibraryStatusResponse,
 } from '@/api/client'
 import ArchiveTreeExplorer from '@/components/ArchiveTreeExplorer.vue'
-import { formatBytes } from '@/utils/format'
+import { formatBytes, mediaThumbUrl } from '@/utils/format'
+
+type GovernancePanel =
+  | 'archives'
+  | 'logs'
+  | 'passwords'
+  | 'cache'
+  | 'integrity'
+  | 'duplicates'
+  | 'junks'
 
 const statusResp = ref<LibraryStatusResponse | null>(null)
 const archives = ref<ArchivePackage[]>([])
@@ -46,7 +67,7 @@ const extractLogs = ref<ArchiveExtractionLog[]>([])
 const passwords = ref<ArchivePassword[]>([])
 const junkFiles = ref<JunkFile[]>([])
 
-const activePanel = ref<'archives' | 'logs' | 'passwords' | 'junks'>('archives')
+const activePanel = ref<GovernancePanel>('archives')
 const triggering = ref(false)
 const actionBanner = ref('')
 const errorBanner = ref('')
@@ -63,11 +84,31 @@ const promptTargetArchive = ref<ArchivePackage | null>(null)
 const promptPasswordText = ref('')
 const promptSaveToBook = ref(true)
 
-// 密码本管理状态
+// 密码本管理与失败密码包一键批量重入队
 const newPwdText = ref('')
 const newPwdNote = ref('')
 const savingPwd = ref(false)
+const batchRetryPwdText = ref('')
+const retryingNeedPwd = ref(false)
 const revealedPwdIds = reactive(new Set<number>())
+
+// P4-5: 缓存卷治理状态
+const cacheUsage = ref<CacheUsageStats | null>(null)
+const loadingCache = ref(false)
+const pruningCache = ref(false)
+
+// P4-5: 完整性体检状态
+const integrityReport = ref<IntegrityReportResponse | null>(null)
+const loadingIntegrity = ref(false)
+const integrityFilter = ref<'all' | 'missing_images' | 'missing_videos' | 'empty'>('all')
+
+// P4-5: 双层重复资源查重与 dHash 回填状态
+const duplicatesReport = ref<DuplicatesReportResponse | null>(null)
+const loadingDuplicates = ref(false)
+const dupSubTab = ref<'albums' | 'visual'>('albums')
+const backfillingDHash = ref(false)
+const backfillStopRequested = ref(false)
+const backfillProgressText = ref('')
 
 // 推广垃圾文件清理状态
 const selectedJunkIds = ref<number[]>([])
@@ -88,9 +129,47 @@ const thumbProgressPct = computed(() => {
 
 const enabledPasswordCount = computed(() => passwords.value.filter((p) => p.enabled).length)
 
+const needPasswordArchivesCount = computed(
+  () => archives.value.filter((a) => a.status === 'NEED_PASSWORD').length,
+)
+
 const totalJunkBytes = computed(() =>
   junkFiles.value.reduce((acc, item) => acc + item.fileSizeBytes, 0),
 )
+
+const cacheThumbSharePct = computed(() => {
+  if (!cacheUsage.value || cacheUsage.value.totalBytes <= 0) return 0
+  return Math.round((cacheUsage.value.thumbBytes / cacheUsage.value.totalBytes) * 100)
+})
+
+const cachePreviewSharePct = computed(() => {
+  if (!cacheUsage.value || cacheUsage.value.totalBytes <= 0) return 0
+  return Math.max(0, 100 - cacheThumbSharePct.value)
+})
+
+const filteredIntegrityItems = computed(() => {
+  const items = integrityReport.value?.items ?? []
+  if (integrityFilter.value === 'all') return items
+  if (integrityFilter.value === 'empty') {
+    return items.filter((it) => it.issueType === 'empty')
+  }
+  if (integrityFilter.value === 'missing_images') {
+    return items.filter(
+      (it) => it.issueType === 'missing_images' || it.issueType === 'missing_both',
+    )
+  }
+  return items.filter(
+    (it) => it.issueType === 'missing_videos' || it.issueType === 'missing_both',
+  )
+})
+
+const dhashCoveragePct = computed(() => {
+  if (!duplicatesReport.value || duplicatesReport.value.totalImages <= 0) return 100
+  return Math.min(
+    100,
+    Math.round((duplicatesReport.value.hashedImages / duplicatesReport.value.totalImages) * 100),
+  )
+})
 
 function showBanner(msg: string) {
   errorBanner.value = ''
@@ -100,6 +179,17 @@ function showBanner(msg: string) {
 function showError(err: unknown) {
   actionBanner.value = ''
   errorBanner.value = err instanceof Error ? err.message : '操作失败'
+}
+
+async function switchPanel(panel: GovernancePanel) {
+  activePanel.value = panel
+  if (panel === 'cache' && !cacheUsage.value && !loadingCache.value) {
+    await loadCacheUsage()
+  } else if (panel === 'integrity' && !integrityReport.value && !loadingIntegrity.value) {
+    await loadIntegrityReport()
+  } else if (panel === 'duplicates' && !duplicatesReport.value && !loadingDuplicates.value) {
+    await loadDuplicatesReport()
+  }
 }
 
 async function refreshStatusAndJobs() {
@@ -135,6 +225,94 @@ async function loadJunks() {
   const res = await fetchJunkFiles()
   junkFiles.value = res.items
   selectedJunkIds.value = []
+}
+
+async function loadCacheUsage() {
+  loadingCache.value = true
+  try {
+    cacheUsage.value = await fetchCacheUsage()
+  } catch (err) {
+    showError(err)
+  } finally {
+    loadingCache.value = false
+  }
+}
+
+async function handlePruneCache(mode: 'orphans' | 'previews_lru', maxKeepBytes?: number) {
+  pruningCache.value = true
+  try {
+    const res = await pruneCache({ mode, maxKeepBytes })
+    cacheUsage.value = res.usageAfter
+    if (mode === 'orphans') {
+      showBanner(
+        `孤儿缓存巡检完成：共清理 ${res.deletedFiles} 个失效衍生文件，释放 ${formatBytes(res.freedBytes)}`,
+      )
+    } else {
+      showBanner(
+        `L2 预览缓存 LRU 裁剪完成：共清理 ${res.deletedFiles} 个预览文件，释放 ${formatBytes(res.freedBytes)}（L1 缩略图完整保留）`,
+      )
+    }
+  } catch (err) {
+    showError(err)
+  } finally {
+    pruningCache.value = false
+  }
+}
+
+async function loadIntegrityReport() {
+  loadingIntegrity.value = true
+  try {
+    integrityReport.value = await fetchIntegrityReport()
+  } catch (err) {
+    showError(err)
+  } finally {
+    loadingIntegrity.value = false
+  }
+}
+
+async function loadDuplicatesReport() {
+  loadingDuplicates.value = true
+  try {
+    duplicatesReport.value = await fetchDuplicatesReport()
+  } catch (err) {
+    showError(err)
+  } finally {
+    loadingDuplicates.value = false
+  }
+}
+
+async function handleRunDHashBackfill() {
+  if (backfillingDHash.value) {
+    backfillStopRequested.value = true
+    return
+  }
+  backfillingDHash.value = true
+  backfillStopRequested.value = false
+  let totalComputed = 0
+  try {
+    while (!backfillStopRequested.value) {
+      const res = await backfillDHash(800)
+      totalComputed += res.computedCount
+      if (duplicatesReport.value) {
+        duplicatesReport.value.hashedImages = Math.min(
+          duplicatesReport.value.totalImages,
+          duplicatesReport.value.hashedImages + res.computedCount,
+        )
+      }
+      backfillProgressText.value = `本次已从本地 L1 缩略图补算 ${totalComputed.toLocaleString()} 张图片指纹...`
+      if (!res.hasMore || res.processedCount === 0) {
+        break
+      }
+    }
+    await loadDuplicatesReport()
+    showBanner(`64-bit dHash 视觉指纹补算完成（共新增计算 ${totalComputed.toLocaleString()} 张），已刷新跨套图查重结果`)
+  } catch (err) {
+    showError(err)
+  } finally {
+    backfillingDHash.value = false
+    backfillStopRequested.value = false
+    backfillProgressText.value = ''
+  }
 }
 
 async function startScan(mode: 'incremental' | 'full') {
@@ -189,6 +367,29 @@ async function confirmExtractAll() {
     await refreshStatusAndJobs()
   } finally {
     submittingExtract.value = false
+  }
+}
+
+async function handleBatchRetryNeedPassword() {
+  retryingNeedPwd.value = true
+  try {
+    const pwd = batchRetryPwdText.value.trim()
+    const res = await enqueueArchiveExtraction({
+      needPasswordOnly: true,
+      password: pwd || undefined,
+      savePassword: Boolean(pwd),
+      deleteSource: deleteSourceAfterExtract.value,
+    })
+    queueStatus.value = res.queue
+    batchRetryPwdText.value = ''
+    await Promise.all([loadArchives(), loadPasswords()])
+    showBanner(
+      `已将 ${res.enqueuedCount} 个待补密归档包重新推入解压队列${pwd ? '（新密码已自动存入密码本）' : '（将按最新密码本自动匹配）'}`,
+    )
+  } catch (err) {
+    showError(err)
+  } finally {
+    retryingNeedPwd.value = false
   }
 }
 
@@ -301,6 +502,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  backfillStopRequested.value = true
   if (pollTimer) clearInterval(pollTimer)
 })
 </script>
@@ -309,9 +511,9 @@ onBeforeUnmount(() => {
   <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
     <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
       <div>
-        <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">归档与维护中心</h1>
+        <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">归档与治理中心</h1>
         <p class="mt-1 text-xs text-zinc-400 sm:text-sm">
-          双层加密归档自动解压队列、密码本管理、目录扫描引擎与推广广告治理
+          双层加密归档免解压预览与队列、缓存卷 LRU 治理、套图完整性体检与双层视觉查重
         </p>
       </div>
 
@@ -442,7 +644,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <p class="mt-2 text-[11px] text-zinc-500">
-          封面优先生成；解压入库的新套图会自动唤醒封面缩略图秒生。
+          封面优先生成；图片生成缩略图时同步计算 64-bit dHash 视觉指纹。
         </p>
       </div>
 
@@ -562,17 +764,17 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- 底部四大管理面板切换 Tab -->
-    <div class="smooth-x-scroll mt-8 flex items-center gap-2 overflow-x-auto border-b border-canvas-border">
+    <!-- 七大治理面板切换 Tab -->
+    <div class="smooth-x-scroll mt-8 flex items-center gap-1.5 overflow-x-auto border-b border-canvas-border">
       <button
         type="button"
-        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
         :class="
           activePanel === 'archives'
             ? 'border-amber-400 text-amber-400'
             : 'border-transparent text-zinc-400 hover:text-zinc-200'
         "
-        @click="activePanel = 'archives'"
+        @click="switchPanel('archives')"
       >
         <Archive class="h-4 w-4" />
         未解压归档 ({{ archives.length }})
@@ -580,13 +782,13 @@ onBeforeUnmount(() => {
 
       <button
         type="button"
-        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
         :class="
           activePanel === 'logs'
             ? 'border-emerald-400 text-emerald-400'
             : 'border-transparent text-zinc-400 hover:text-zinc-200'
         "
-        @click="activePanel = 'logs'"
+        @click="switchPanel('logs')"
       >
         <History class="h-4 w-4" />
         最近解压战报 ({{ extractLogs.length }})
@@ -594,34 +796,88 @@ onBeforeUnmount(() => {
 
       <button
         type="button"
-        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
         :class="
           activePanel === 'passwords'
             ? 'border-accent text-accent'
             : 'border-transparent text-zinc-400 hover:text-zinc-200'
         "
-        @click="activePanel = 'passwords'"
+        @click="switchPanel('passwords')"
       >
         <KeyRound class="h-4 w-4" />
         解压密码本 ({{ passwords.length }})
+        <span
+          v-if="needPasswordArchivesCount > 0"
+          class="rounded-full bg-rose-500/20 px-1.5 py-0.2 font-mono text-[10px] text-rose-300"
+        >
+          {{ needPasswordArchivesCount }} 待补密
+        </span>
       </button>
 
       <button
         type="button"
-        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
+        :class="
+          activePanel === 'cache'
+            ? 'border-sky-400 text-sky-400'
+            : 'border-transparent text-zinc-400 hover:text-zinc-200'
+        "
+        @click="switchPanel('cache')"
+      >
+        <HardDrive class="h-4 w-4" />
+        缓存空间治理
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
+        :class="
+          activePanel === 'integrity'
+            ? 'border-teal-400 text-teal-400'
+            : 'border-transparent text-zinc-400 hover:text-zinc-200'
+        "
+        @click="switchPanel('integrity')"
+      >
+        <ShieldCheck class="h-4 w-4" />
+        完整性体检
+        <span
+          v-if="integrityReport && integrityReport.items.length > 0"
+          class="rounded-full bg-amber-500/20 px-1.5 py-0.2 font-mono text-[10px] text-amber-300"
+        >
+          {{ integrityReport.items.length }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
+        :class="
+          activePanel === 'duplicates'
+            ? 'border-purple-400 text-purple-400'
+            : 'border-transparent text-zinc-400 hover:text-zinc-200'
+        "
+        @click="switchPanel('duplicates')"
+      >
+        <Copy class="h-4 w-4" />
+        重复资源查重
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
         :class="
           activePanel === 'junks'
             ? 'border-rose-400 text-rose-400'
             : 'border-transparent text-zinc-400 hover:text-zinc-200'
         "
-        @click="activePanel = 'junks'"
+        @click="switchPanel('junks')"
       >
         <FileWarning class="h-4 w-4" />
-        隔离的推广广告 ({{ junkFiles.length }})
+        隔离广告 ({{ junkFiles.length }})
       </button>
     </div>
 
-    <!-- 面板 1：未解压归档树形浏览器与按节点一键批量解压 -->
+    <!-- 面板 1：未解压归档树形浏览器与免解压内容透视 -->
     <section v-if="activePanel === 'archives'" class="mt-4">
       <ArchiveTreeExplorer
         v-model:delete-source="deleteSourceAfterExtract"
@@ -722,12 +978,48 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- 面板 3：解压密码本管理 -->
+    <!-- 面板 3：解压密码本管理与待补密包批量重入队 -->
     <section v-if="activePanel === 'passwords'" class="mt-4 space-y-4">
+      <!-- 失败密码包一键批量补密重入队卡片 -->
+      <div
+        v-if="needPasswordArchivesCount > 0"
+        class="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-5"
+      >
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 class="text-sm font-semibold text-rose-200">
+              检测到 {{ needPasswordArchivesCount }} 个待补密归档包（NEED_PASSWORD）
+            </h2>
+            <p class="mt-1 text-xs text-rose-200/80">
+              可输入新密码一键存入密码本并批量重入队，或留空直接使用当前密码本全部重试。
+            </p>
+          </div>
+        </div>
+        <form
+          class="mt-3.5 flex flex-col gap-2.5 sm:flex-row"
+          @submit.prevent="handleBatchRetryNeedPassword"
+        >
+          <input
+            v-model="batchRetryPwdText"
+            type="text"
+            placeholder="输入新密码并存入密码本（可选，留空则用现有密码本批量重试）..."
+            class="flex-1 rounded-xl border border-rose-500/35 bg-canvas-elevated px-3.5 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-rose-400"
+          />
+          <button
+            type="submit"
+            :disabled="retryingNeedPwd"
+            class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': retryingNeedPwd }" />
+            一键重入队全部 {{ needPasswordArchivesCount }} 个待补密包
+          </button>
+        </form>
+      </div>
+
       <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
         <h2 class="text-sm font-semibold text-white">新增常用解压密码</h2>
         <p class="mt-1 text-xs text-zinc-400">
-          双层自动解压引擎会按「命中热度」从高到低自动尝试所有已启用密码（支持外层与内层密码相同或不同）。
+          双层自动解压引擎与免解压内容预览均会按「命中热度」从高到低自动尝试所有已启用密码。
         </p>
 
         <form class="mt-4 flex flex-col gap-2.5 sm:flex-row" @submit.prevent="handleAddPassword">
@@ -827,7 +1119,564 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- 面板 4：隔离的推广垃圾文件表格与一键安全清理 -->
+    <!-- 面板 4：P4-5 缓存空间治理（L1 缩略图 / L2 预览图统计、孤儿清理与 LRU 定额裁剪） -->
+    <section v-if="activePanel === 'cache'" class="mt-4 space-y-4">
+      <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-semibold text-white">衍生缓存卷占用概览（零源目录污染）</h2>
+            <p class="mt-1 text-xs text-zinc-400">
+              所有 WebP 衍生图均隔离存储于
+              <code class="rounded bg-canvas-elevated px-1.5 py-0.5 font-mono text-zinc-200">
+                {{ cacheUsage?.cacheRoot || 'CACHE_ROOT' }}
+              </code>
+              ，清理缓存绝不触碰源盘媒体文件。
+            </p>
+          </div>
+          <button
+            type="button"
+            :disabled="loadingCache || pruningCache"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-elevated px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 disabled:opacity-50"
+            @click="loadCacheUsage"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingCache }" />
+            刷新统计
+          </button>
+        </div>
+
+        <div v-if="loadingCache && !cacheUsage" class="py-10 text-center text-xs text-zinc-400">
+          正在统计缓存卷占用...
+        </div>
+
+        <template v-else-if="cacheUsage">
+          <div class="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div class="rounded-xl border border-canvas-border bg-canvas-elevated p-4">
+              <div class="text-xs text-zinc-400">缓存总占用</div>
+              <div class="mt-1.5 text-2xl font-bold text-white">
+                {{ formatBytes(cacheUsage.totalBytes) }}
+              </div>
+              <div class="mt-1 text-xs text-zinc-500">
+                共 {{ cacheUsage.totalFiles.toLocaleString() }} 个衍生 WebP 文件
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-sky-500/25 bg-sky-500/5 p-4">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-medium text-sky-300">L1 网格缩略图 (thumbs/)</span>
+                <span class="font-mono text-sky-200">{{ cacheThumbSharePct }}%</span>
+              </div>
+              <div class="mt-1.5 text-2xl font-bold text-white">
+                {{ formatBytes(cacheUsage.thumbBytes) }}
+              </div>
+              <div class="mt-1 text-xs text-zinc-400">
+                {{ cacheUsage.thumbFiles.toLocaleString() }} 个 480px WebP · 保障瀑布流秒开
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-amber-500/25 bg-amber-500/5 p-4">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-medium text-amber-300">L2 灯箱高清预览 (previews/)</span>
+                <span class="font-mono text-amber-200">{{ cachePreviewSharePct }}%</span>
+              </div>
+              <div class="mt-1.5 text-2xl font-bold text-white">
+                {{ formatBytes(cacheUsage.previewBytes) }}
+              </div>
+              <div class="mt-1 text-xs text-zinc-400">
+                {{ cacheUsage.previewFiles.toLocaleString() }} 个 1920px WebP · 按需生成可随时裁剪
+              </div>
+            </div>
+          </div>
+
+          <!-- 占比双色条 -->
+          <div class="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div class="flex h-full w-full">
+              <div
+                class="h-full bg-sky-400 transition-all duration-500"
+                :style="{ width: `${cacheThumbSharePct}%` }"
+              />
+              <div
+                class="h-full bg-amber-400 transition-all duration-500"
+                :style="{ width: `${cachePreviewSharePct}%` }"
+              />
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <!-- 治理动作卡片 -->
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+          <h3 class="text-sm font-semibold text-white">孤儿缓存巡检与回收</h3>
+          <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">
+            比对数据库现存全部媒体路径哈希，自动物理清理源媒体已被移动、合并或删除后遗留的无主 L1/L2 WebP 缓存文件。
+          </p>
+          <div class="mt-4">
+            <button
+              type="button"
+              :disabled="pruningCache"
+              class="inline-flex items-center gap-2 rounded-xl bg-sky-500/20 px-4 py-2 text-xs font-semibold text-sky-300 transition hover:bg-sky-500 hover:text-white disabled:opacity-50"
+              @click="handlePruneCache('orphans')"
+            >
+              <Sparkles class="h-3.5 w-3.5" />
+              {{ pruningCache ? '正在巡检清理...' : '立即扫描并清理孤儿缓存' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+          <h3 class="text-sm font-semibold text-white">L2 高清预览缓存 LRU 定额裁剪</h3>
+          <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">
+            按文件最近修改/生成时间保留最新鲜的 L2 1920px 预览图，超额冷数据自动释放；完整保留 L1 缩略图，下次打开旧图自动无感重建预览。
+          </p>
+          <div class="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              :disabled="pruningCache"
+              class="rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-amber-400/60 hover:text-amber-300 disabled:opacity-50"
+              @click="handlePruneCache('previews_lru', 50 * 1024 * 1024 * 1024)"
+            >
+              裁剪至 50 GB
+            </button>
+            <button
+              type="button"
+              :disabled="pruningCache"
+              class="rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-amber-400/60 hover:text-amber-300 disabled:opacity-50"
+              @click="handlePruneCache('previews_lru', 20 * 1024 * 1024 * 1024)"
+            >
+              裁剪至 20 GB
+            </button>
+            <button
+              type="button"
+              :disabled="pruningCache"
+              class="rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-amber-400/60 hover:text-amber-300 disabled:opacity-50"
+              @click="handlePruneCache('previews_lru', 5 * 1024 * 1024 * 1024)"
+            >
+              裁剪至 5 GB
+            </button>
+            <button
+              type="button"
+              :disabled="pruningCache"
+              class="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 transition hover:bg-rose-600 hover:text-white disabled:opacity-50"
+              @click="handlePruneCache('previews_lru', 0)"
+            >
+              清空全部 L2 预览图
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 面板 5：P4-5 套图完整性体检（对比目录声明规格 [85P3V] 与实际入库数量） -->
+    <section v-if="activePanel === 'integrity'" class="mt-4 space-y-4">
+      <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-semibold text-white">套图规格完整性体检</h2>
+            <p class="mt-1 text-xs text-zinc-400">
+              自动对比目录命名声明的图文/视频规格（如 <code class="font-mono text-zinc-300">[85P3V]</code>、<code class="font-mono text-zinc-300">62P+2V</code>）与实际入库文件数，定位解压残缺或空目录套图。
+            </p>
+          </div>
+          <button
+            type="button"
+            :disabled="loadingIntegrity"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-elevated px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 disabled:opacity-50"
+            @click="loadIntegrityReport"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingIntegrity }" />
+            重新巡检
+          </button>
+        </div>
+
+        <div v-if="integrityReport" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <button
+            type="button"
+            class="rounded-xl border p-3 text-left transition"
+            :class="
+              integrityFilter === 'all'
+                ? 'border-teal-400/60 bg-teal-500/10'
+                : 'border-canvas-border bg-canvas-elevated hover:border-zinc-600'
+            "
+            @click="integrityFilter = 'all'"
+          >
+            <div class="text-xs text-zinc-400">已巡检套图 / 异常总数</div>
+            <div class="mt-1 text-lg font-bold text-white">
+              {{ integrityReport.items.length }}
+              <span class="text-xs font-normal text-zinc-400">
+                / {{ integrityReport.checkedAlbums.toLocaleString() }}
+              </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            class="rounded-xl border p-3 text-left transition"
+            :class="
+              integrityFilter === 'missing_images'
+                ? 'border-amber-400/60 bg-amber-500/10'
+                : 'border-canvas-border bg-canvas-elevated hover:border-zinc-600'
+            "
+            @click="integrityFilter = 'missing_images'"
+          >
+            <div class="text-xs text-zinc-400">图片数量少于声明</div>
+            <div class="mt-1 text-lg font-bold text-amber-300">
+              {{ integrityReport.missingImagesCount }}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            class="rounded-xl border p-3 text-left transition"
+            :class="
+              integrityFilter === 'missing_videos'
+                ? 'border-rose-400/60 bg-rose-500/10'
+                : 'border-canvas-border bg-canvas-elevated hover:border-zinc-600'
+            "
+            @click="integrityFilter = 'missing_videos'"
+          >
+            <div class="text-xs text-zinc-400">视频数量少于声明</div>
+            <div class="mt-1 text-lg font-bold text-rose-300">
+              {{ integrityReport.missingVideosCount }}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            class="rounded-xl border p-3 text-left transition"
+            :class="
+              integrityFilter === 'empty'
+                ? 'border-zinc-400/60 bg-zinc-500/10'
+                : 'border-canvas-border bg-canvas-elevated hover:border-zinc-600'
+            "
+            @click="integrityFilter = 'empty'"
+          >
+            <div class="text-xs text-zinc-400">空目录套图 (0P 0V)</div>
+            <div class="mt-1 text-lg font-bold text-zinc-200">
+              {{ integrityReport.emptyCount }}
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="loadingIntegrity && !integrityReport"
+        class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-12 text-center text-sm text-zinc-500"
+      >
+        正在执行全库套图规格完整性体检...
+      </div>
+      <div
+        v-else-if="filteredIntegrityItems.length === 0"
+        class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-12 text-center text-sm text-emerald-400"
+      >
+        当前筛选条件下未发现任何残缺或空目录套图，媒体库完整性极佳！
+      </div>
+      <div v-else class="overflow-hidden rounded-2xl border border-canvas-border bg-canvas-card">
+        <div class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-canvas-border text-left text-xs">
+            <thead class="bg-canvas-elevated text-zinc-400">
+              <tr>
+                <th class="px-4 py-3 font-medium">套图信息</th>
+                <th class="px-4 py-3 font-medium">声明规格</th>
+                <th class="px-4 py-3 font-medium">实际入库</th>
+                <th class="px-4 py-3 font-medium">体检诊断</th>
+                <th class="px-4 py-3 text-right font-medium">核查</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-canvas-border/70 text-zinc-200">
+              <tr v-for="item in filteredIntegrityItems" :key="item.albumId" class="hover:bg-white/[0.02]">
+                <td class="px-4 py-3">
+                  <div class="flex items-center gap-3">
+                    <img
+                      v-if="item.coverMediaId"
+                      :src="mediaThumbUrl(item.coverMediaId)"
+                      alt=""
+                      loading="lazy"
+                      class="h-11 w-9 shrink-0 rounded-lg bg-zinc-800 object-cover"
+                    />
+                    <div
+                      v-else
+                      class="flex h-11 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-800 text-[10px] text-zinc-500"
+                    >
+                      无图
+                    </div>
+                    <div class="min-w-0">
+                      <div class="font-medium text-white">
+                        <span class="text-zinc-300">{{ item.coserName }}</span>
+                        <span v-if="item.issueCode" class="ml-1.5 font-mono text-accent">
+                          {{ item.issueCode }}
+                        </span>
+                        <span class="ml-1.5">{{ item.themeTitle }}</span>
+                      </div>
+                      <div class="mt-0.5 max-w-md truncate font-mono text-[11px] text-zinc-500" :title="item.relPath">
+                        {{ item.relPath }}
+                      </div>
+                    </div>
+                  </div>
+                </td>
+                <td class="px-4 py-3 font-mono text-zinc-300">
+                  {{ item.declaredSpec || '-' }}
+                </td>
+                <td class="px-4 py-3 font-mono text-white">
+                  {{ item.actualImages }}P
+                  <span v-if="item.actualVideos > 0 || item.declaredVideos > 0">
+                    + {{ item.actualVideos }}V
+                  </span>
+                </td>
+                <td class="px-4 py-3">
+                  <span
+                    class="rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                    :class="
+                      item.issueType === 'empty'
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'bg-amber-500/15 text-amber-300'
+                    "
+                  >
+                    {{ item.summary }}
+                  </span>
+                </td>
+                <td class="px-4 py-3 text-right">
+                  <RouterLink
+                    :to="`/albums/${item.albumId}`"
+                    class="inline-flex items-center gap-1 rounded-lg bg-canvas-elevated px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-accent hover:text-white"
+                  >
+                    查看套图
+                    <ExternalLink class="h-3 w-3" />
+                  </RouterLink>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 面板 6：P4-5 双层重复资源查重（套图级指纹/编号查重 + 64-bit dHash 跨套图视觉查重） -->
+    <section v-if="activePanel === 'duplicates'" class="mt-4 space-y-4">
+      <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+        <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <h2 class="text-sm font-semibold text-white">双层重复资源查重与 64-bit dHash 视觉指纹</h2>
+            <p class="mt-1 text-xs text-zinc-400">
+              仅展示疑似重复清单供人工核查对比，遵循「零自动删源目录」安全准则。指纹补算直接读取本地 30KB 缩略图，零 HDD 源盘唤醒开销。
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-if="
+                duplicatesReport &&
+                (duplicatesReport.hashedImages < duplicatesReport.totalImages || backfillingDHash)
+              "
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white transition"
+              :class="
+                backfillingDHash
+                  ? 'bg-rose-600 hover:bg-rose-500'
+                  : 'bg-purple-600 hover:bg-purple-500'
+              "
+              @click="handleRunDHashBackfill"
+            >
+              <Sparkles class="h-3.5 w-3.5" :class="{ 'animate-spin': backfillingDHash }" />
+              {{ backfillingDHash ? '点击暂停补算' : '一键补算存量图片 dHash 指纹' }}
+            </button>
+
+            <button
+              type="button"
+              :disabled="loadingDuplicates || backfillingDHash"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-elevated px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 disabled:opacity-50"
+              @click="loadDuplicatesReport"
+            >
+              <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingDuplicates }" />
+              刷新查重
+            </button>
+          </div>
+        </div>
+
+        <div v-if="duplicatesReport" class="mt-4">
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-zinc-400">
+              图片视觉指纹覆盖率：
+              <strong class="text-white">
+                {{ duplicatesReport.hashedImages.toLocaleString() }}
+              </strong>
+              / {{ duplicatesReport.totalImages.toLocaleString() }} 张 ({{ dhashCoveragePct }}%)
+            </span>
+            <span v-if="backfillProgressText" class="text-purple-300">
+              {{ backfillProgressText }}
+            </span>
+          </div>
+          <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div
+              class="h-full rounded-full bg-gradient-to-r from-purple-500 to-accent transition-all duration-300"
+              :style="{ width: `${dhashCoveragePct}%` }"
+            />
+          </div>
+
+          <div class="mt-4 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="rounded-xl px-3.5 py-1.5 text-xs font-semibold transition"
+              :class="
+                dupSubTab === 'albums'
+                  ? 'bg-purple-500/20 text-purple-300 ring-1 ring-purple-400/50'
+                  : 'bg-canvas-elevated text-zinc-400 hover:text-zinc-200'
+              "
+              @click="dupSubTab = 'albums'"
+            >
+              套图级疑似重复组 ({{ duplicatesReport.albumGroups.length }})
+            </button>
+            <button
+              type="button"
+              class="rounded-xl px-3.5 py-1.5 text-xs font-semibold transition"
+              :class="
+                dupSubTab === 'visual'
+                  ? 'bg-purple-500/20 text-purple-300 ring-1 ring-purple-400/50'
+                  : 'bg-canvas-elevated text-zinc-400 hover:text-zinc-200'
+              "
+              @click="dupSubTab = 'visual'"
+            >
+              跨套图同画面单图组 ({{ duplicatesReport.visualMediaGroups.length }})
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div
+        v-if="loadingDuplicates && !duplicatesReport"
+        class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-12 text-center text-sm text-zinc-500"
+      >
+        正在扫描比对全库套图与视觉指纹...
+      </div>
+
+      <!-- 子视图 A：套图级疑似重复组 -->
+      <template v-else-if="duplicatesReport && dupSubTab === 'albums'">
+        <div
+          v-if="duplicatesReport.albumGroups.length === 0"
+          class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-12 text-center text-sm text-emerald-400"
+        >
+          未检测到同 Coser 同编号、同主题或完全同媒体指纹的重复套图
+        </div>
+        <div v-else class="space-y-3">
+          <div
+            v-for="(grp, gIdx) in duplicatesReport.albumGroups"
+            :key="`${grp.matchKey}-${gIdx}`"
+            class="rounded-2xl border border-canvas-border bg-canvas-card p-4"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="rounded-lg bg-purple-500/15 px-2.5 py-1 text-xs font-semibold text-purple-300">
+                {{ grp.reason }}
+              </span>
+              <span class="font-mono text-[11px] text-zinc-500">
+                共 {{ grp.albums.length }} 套候选作品
+              </span>
+            </div>
+
+            <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div
+                v-for="alb in grp.albums"
+                :key="alb.id"
+                class="flex items-center gap-3 rounded-xl border border-canvas-border bg-canvas-elevated p-3"
+              >
+                <img
+                  v-if="alb.coverMediaId"
+                  :src="mediaThumbUrl(alb.coverMediaId)"
+                  alt=""
+                  loading="lazy"
+                  class="h-16 w-12 shrink-0 rounded-lg bg-zinc-800 object-cover"
+                />
+                <div
+                  v-else
+                  class="flex h-16 w-12 shrink-0 items-center justify-center rounded-lg bg-zinc-800 text-[10px] text-zinc-500"
+                >
+                  无封面
+                </div>
+
+                <div class="min-w-0 flex-1">
+                  <div class="truncate text-xs font-semibold text-white">
+                    <span class="text-zinc-300">{{ alb.coserName }}</span>
+                    <span v-if="alb.issueCode" class="ml-1 font-mono text-accent">
+                      {{ alb.issueCode }}
+                    </span>
+                    <span class="ml-1">{{ alb.themeTitle }}</span>
+                  </div>
+                  <div class="mt-1 truncate font-mono text-[11px] text-zinc-500" :title="alb.relPath">
+                    {{ alb.relPath }}
+                  </div>
+                  <div class="mt-1.5 flex items-center justify-between text-[11px] text-zinc-400">
+                    <span class="font-mono">
+                      {{ alb.imageCount }}P{{ alb.videoCount > 0 ? ` + ${alb.videoCount}V` : '' }} ·
+                      {{ formatBytes(alb.totalSizeBytes) }}
+                    </span>
+                    <RouterLink
+                      :to="`/albums/${alb.id}`"
+                      class="inline-flex items-center gap-1 text-accent hover:underline"
+                    >
+                      对比查看
+                      <ExternalLink class="h-3 w-3" />
+                    </RouterLink>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 子视图 B：跨套图同画面单图组 -->
+      <template v-else-if="duplicatesReport && dupSubTab === 'visual'">
+        <div
+          v-if="duplicatesReport.visualMediaGroups.length === 0"
+          class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-12 text-center text-sm text-zinc-400"
+        >
+          {{
+            duplicatesReport.hashedImages === 0
+              ? '尚未生成图片视觉指纹，请点击上方「一键补算存量图片 dHash 指纹」'
+              : '未检测到跨套图完全相同视觉指纹的单图组'
+          }}
+        </div>
+        <div v-else class="space-y-3">
+          <div
+            v-for="vGrp in duplicatesReport.visualMediaGroups"
+            :key="vGrp.dhashHex"
+            class="rounded-2xl border border-canvas-border bg-canvas-card p-4"
+          >
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-mono text-purple-300">dHash: 0x{{ vGrp.dhashHex }}</span>
+              <span class="text-zinc-500">跨 {{ vGrp.items.length }} 处出现相同画面</span>
+            </div>
+
+            <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div
+                v-for="m in vGrp.items"
+                :key="m.id"
+                class="flex items-center gap-3 rounded-xl border border-canvas-border bg-canvas-elevated p-2.5"
+              >
+                <img
+                  :src="mediaThumbUrl(m.id)"
+                  alt=""
+                  loading="lazy"
+                  class="h-16 w-12 shrink-0 rounded-lg bg-zinc-800 object-cover"
+                />
+                <div class="min-w-0 flex-1 text-xs">
+                  <div class="truncate font-medium text-white">{{ m.coserName }}</div>
+                  <RouterLink
+                    :to="`/albums/${m.albumId}`"
+                    class="mt-0.5 block truncate text-[11px] text-accent hover:underline"
+                    :title="m.albumTitle"
+                  >
+                    {{ m.issueCode ? `${m.issueCode} ` : '' }}{{ m.albumTitle }}
+                  </RouterLink>
+                  <div class="mt-1 font-mono text-[10px] text-zinc-400">
+                    <span v-if="m.width && m.height">{{ m.width }}×{{ m.height }} · </span>
+                    {{ formatBytes(m.fileSizeBytes) }}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- 面板 7：隔离的推广垃圾文件表格与一键安全清理 -->
     <section v-if="activePanel === 'junks'" class="mt-4">
       <div v-if="junkFiles.length > 0" class="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span class="text-xs text-zinc-400">
@@ -918,7 +1767,7 @@ onBeforeUnmount(() => {
       <div class="w-full max-w-md rounded-2xl border border-canvas-border bg-canvas-card p-6 shadow-2xl">
         <h3 class="text-base font-semibold text-white">确认将全库归档包推入自动解压队列？</h3>
         <p class="mt-2.5 text-xs leading-relaxed text-zinc-400">
-          即将按顺序串行自动解压全部
+          即将按顺序自动解压全部
           <strong class="text-white">{{ archives.length }}</strong>
           个双层/单层归档包（当前已启用
           <strong class="text-accent">{{ enabledPasswordCount }}</strong>

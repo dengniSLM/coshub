@@ -25,12 +25,13 @@ var ErrLowDiskSpace = errors.New("NAS 存储卷剩余空间不足安全阈值")
 
 // EnqueueRequest 描述一次单包或批量归档解压入队请求
 type EnqueueRequest struct {
-	IDs          []int64
-	CoserID      *int64
-	All          bool
-	Password     string
-	SavePassword bool
-	DeleteSource *bool // nil 时默认为 true（解压校验成功后直接清理两层压缩包）
+	IDs              []int64
+	CoserID          *int64
+	All              bool
+	NeedPasswordOnly bool
+	Password         string
+	SavePassword     bool
+	DeleteSource     *bool // nil 时默认为 true（解压校验成功后直接清理两层压缩包）
 }
 
 // ActiveJobSnapshot 描述当前正在执行的单个解压任务实时状态
@@ -201,6 +202,14 @@ func (m *Manager) Enqueue(ctx context.Context, req EnqueueRequest) (int, QueueSt
 	var targets []store.ArchivePackage
 	var err error
 	switch {
+	case req.NeedPasswordOnly:
+		allList, lErr := m.store.ListArchives(ctx, req.CoserID)
+		err = lErr
+		for _, p := range allList {
+			if p.Status == "NEED_PASSWORD" {
+				targets = append(targets, p)
+			}
+		}
 	case req.All:
 		targets, err = m.store.ListArchives(ctx, nil)
 	case req.CoserID != nil && *req.CoserID > 0:
@@ -249,6 +258,26 @@ func (m *Manager) Enqueue(ctx context.Context, req EnqueueRequest) (int, QueueSt
 		m.broadcastWake()
 	}
 	return added, m.Status(), nil
+}
+
+// InspectArchive 免解压快速读取指定归档包的内部目录清单（自动代入已启用的密码本尝试解开加密头）
+func (m *Manager) InspectArchive(ctx context.Context, archiveID int64, overridePwd string) (InspectResult, error) {
+	pkgs, err := m.store.ListArchivesByIDs(ctx, []int64{archiveID})
+	if err != nil {
+		return InspectResult{}, err
+	}
+	if len(pkgs) == 0 {
+		return InspectResult{}, store.ErrNotFound
+	}
+
+	var book []string
+	if pwList, pwErr := m.store.ListArchivePasswords(ctx, true); pwErr == nil {
+		book = make([]string, 0, len(pwList))
+		for _, item := range pwList {
+			book = append(book, item.Password)
+		}
+	}
+	return m.extractor.Inspect(ctx, pkgs[0], book, overridePwd)
 }
 
 // CancelQueued 清空队列中尚未开始执行的排队任务，将其状态恢复为 PENDING（正在解压一半的在途任务继续安全收尾）

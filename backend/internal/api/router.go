@@ -125,7 +125,13 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 
 		apiRouter.Post("/library/scan", srv.handleTriggerScan)
 		apiRouter.Get("/library/status", srv.handleLibraryStatus)
+		apiRouter.Get("/library/cache", srv.handleGetCacheUsage)
+		apiRouter.Post("/library/cache/prune", srv.handlePruneCache)
+		apiRouter.Get("/library/integrity", srv.handleCheckIntegrity)
+		apiRouter.Get("/library/duplicates", srv.handleFindDuplicates)
+		apiRouter.Post("/library/dhash/backfill", srv.handleBackfillDHash)
 		apiRouter.Get("/library/archives", srv.handleListArchives)
+		apiRouter.Get("/library/archives/{id}/inspect", srv.handleInspectArchive)
 		apiRouter.Post("/library/archives/extract", srv.handleEnqueueArchiveExtract)
 		apiRouter.Post("/library/archives/cancel", srv.handleCancelArchiveExtract)
 		apiRouter.Get("/library/archives/jobs", srv.handleGetArchiveExtractJobs)
