@@ -51,7 +51,8 @@ coshub/
 │   ├── 03-architecture-database-and-api.md          # 系统架构、PostgreSQL 表结构、API 与部署路线图
 │   ├── 04-phase1-implementation-plan.md             # 第一阶段（Phase 1 MVP）7 个子任务细化实施计划
 │   ├── 05-phase2-implementation-plan.md             # 第二阶段（Phase 2 个性化体验）6 个子任务细化实施计划
-│   └── 06-phase3-implementation-plan.md             # 第三阶段（Phase 3 丝滑滑动与双层自动解压）5 个子任务实施计划
+│   ├── 06-phase3-implementation-plan.md             # 第三阶段（Phase 3 丝滑滑动与双层自动解压）5 个子任务实施计划
+│   └── 07-phase4-implementation-plan.md             # 第四阶段（Phase 4 视觉漫游、策展检索与深度治理）6 个子任务实施计划
 ├── backend/                                         # Go 1.23 后端工程目录
 │   ├── cmd/coshub/main.go                           # 服务启动入口与内置 -healthcheck 探针
 │   ├── internal/
@@ -86,3 +87,4 @@ coshub/
 4. **[04 - 第一阶段（Phase 1 MVP）细化实施计划](./docs/04-phase1-implementation-plan.md)**：`P1-1` ~ `P1-7` 实施拆解记录。
 5. **[05 - 第二阶段（Phase 2 个性化体验与文件治理）细化实施计划](./docs/05-phase2-implementation-plan.md)**：`P2-1` ~ `P2-6` 实施拆解记录。
 6. **[06 - 第三阶段（Phase 3 丝滑跟手滑动与双层加密归档自动解压）细化实施计划](./docs/06-phase3-implementation-plan.md)**：`P3-1` ~ `P3-5` 实施拆解记录。
+7. **[07 - 第四阶段（Phase 4 视觉沉浸漫游、全能策展检索与深度媒体库治理）细化实施计划](./docs/07-phase4-implementation-plan.md)**：`P4-1` ~ `P4-6` 实施拆解记录。

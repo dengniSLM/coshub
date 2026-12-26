@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowLeft, Maximize2, Columns2, Film, Heart } from '@lucide/vue'
-import { toggleMediaFavorite, type MediaItem } from '@/api/client'
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Dices,
+  Maximize2,
+  Columns2,
+  Film,
+  Heart,
+} from '@lucide/vue'
+import { toggleMediaFavorite, type AdjacentAlbumSummary, type MediaItem } from '@/api/client'
 import {
   formatBytes,
   formatDuration,
@@ -10,16 +19,27 @@ import {
   mediaThumbUrl,
 } from '@/utils/format'
 
-const props = defineProps<{
-  items: MediaItem[]
-  startIndex: number
-  albumTitle: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    items: MediaItem[]
+    startIndex: number
+    albumTitle: string
+    coserName?: string
+    prevAlbum?: AdjacentAlbumSummary | null
+    nextAlbum?: AdjacentAlbumSummary | null
+  }>(),
+  {
+    prevAlbum: null,
+    nextAlbum: null,
+  },
+)
 
 const emit = defineEmits<{
   close: []
   switchToLightbox: [index: number]
   pageChange: [index: number, item: MediaItem]
+  navigateAlbum: [albumId: number]
+  randomNextAlbum: []
 }>()
 
 const scrollContainer = ref<HTMLElement | null>(null)
@@ -280,7 +300,7 @@ onBeforeUnmount(() => {
         :class="containerMaxWidthClass"
         style="
           padding-top: calc(env(safe-area-inset-top, 0px) + 3.75rem);
-          padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 5.5rem);
+          padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 6.5rem);
         "
       >
         <div
@@ -361,6 +381,67 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </template>
+        </div>
+
+        <!-- 条漫末尾无缝衔接阅读卡片（滑到底部即可一键连看同 Coser 下一期或随机抽新作品） -->
+        <div class="mx-3 mt-6 rounded-2xl border border-white/10 bg-zinc-900/90 p-5 text-center sm:mx-0 sm:p-6">
+          <div class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-400">
+            <CheckCircle2 class="h-3.5 w-3.5" />
+            <span>本套作品已读完（共 {{ items.length }} 项）</span>
+          </div>
+          <p class="mt-2 text-xs text-zinc-400">
+            {{ coserName ? `${coserName} · ` : '' }}{{ albumTitle }}
+          </p>
+
+          <div class="mt-4 flex flex-col items-stretch justify-center gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+            <button
+              v-if="nextAlbum"
+              type="button"
+              class="inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-white shadow-lg shadow-accent/25 transition hover:bg-accent-hover"
+              @click="emit('navigateAlbum', nextAlbum.id)"
+            >
+              <img
+                v-if="nextAlbum.coverMediaId"
+                :src="mediaThumbUrl(nextAlbum.coverMediaId)"
+                :alt="nextAlbum.themeTitle"
+                class="h-6 w-6 rounded object-cover"
+              />
+              <span class="truncate">
+                连看下一期：{{ nextAlbum.issueCode ? `${nextAlbum.issueCode} ` : '' }}{{ nextAlbum.themeTitle }}
+                ({{ nextAlbum.imageCount }}P)
+              </span>
+              <ArrowRight class="h-4 w-4 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              class="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-xs font-medium text-zinc-100 transition hover:border-amber-400/50 hover:text-amber-300"
+              @click="emit('randomNextAlbum')"
+            >
+              <Dices class="h-4 w-4 text-amber-400" />
+              <span>随机条漫连看一套未读</span>
+            </button>
+
+            <button
+              v-if="prevAlbum"
+              type="button"
+              class="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-xs text-zinc-300 transition hover:bg-white/10 hover:text-white"
+              @click="emit('navigateAlbum', prevAlbum.id)"
+            >
+              <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
+              <span class="truncate">
+                上一期：{{ prevAlbum.issueCode ? `${prevAlbum.issueCode} ` : '' }}{{ prevAlbum.themeTitle }}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              class="inline-flex items-center justify-center gap-1 rounded-xl border border-white/10 px-3.5 py-2.5 text-xs text-zinc-400 transition hover:text-white"
+              @click="emit('close')"
+            >
+              <span>返回套图网格</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -112,10 +112,22 @@ export interface MediaWithContext extends MediaItem {
   coserName: string
 }
 
+export interface AdjacentAlbumSummary {
+  id: number
+  issueCode: string
+  themeTitle: string
+  coverMediaId: number | null
+  imageCount: number
+  videoCount: number
+  readStatus: number
+}
+
 export interface AlbumDetail extends Album {
   tags: string[]
   sections: AlbumSection[]
   mediaItems: MediaItem[]
+  prevAlbum?: AdjacentAlbumSummary | null
+  nextAlbum?: AdjacentAlbumSummary | null
 }
 
 export interface ArchivePackage {
@@ -315,10 +327,14 @@ export function fetchRandomAlbum(params?: {
 export function fetchRandomMedia(params?: {
   limit?: number
   mediaType?: 'image' | 'video' | ''
+  excludeIds?: number[]
 }): Promise<{ items: MediaWithContext[]; total: number }> {
   const sp = new URLSearchParams()
   if (params?.limit) sp.set('limit', String(params.limit))
   if (params?.mediaType) sp.set('mediaType', params.mediaType)
+  if (params?.excludeIds && params.excludeIds.length > 0) {
+    sp.set('excludeIds', params.excludeIds.slice(-450).join(','))
+  }
   const qs = sp.toString()
   return requestJSON<{ items: MediaWithContext[]; total: number }>(
     `/api/v1/explore/random-media${qs ? `?${qs}` : ''}`,

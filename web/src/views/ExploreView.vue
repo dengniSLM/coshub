@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import {
   Search,
@@ -13,6 +13,9 @@ import {
   Sparkles,
   Dices,
   BookOpen,
+  Columns2,
+  LayoutGrid,
+  Plus,
 } from '@lucide/vue'
 import {
   fetchExploreOverview,
@@ -23,10 +26,12 @@ import {
   triggerLibraryScan,
   type GlobalSearchResponse,
   type LibraryOverview,
+  type MediaItem,
   type MediaWithContext,
 } from '@/api/client'
 import AlbumCard from '@/components/AlbumCard.vue'
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
+import { masonryMediaBoxStyle, useMasonryColumns } from '@/composables/useMasonryColumns'
 import { formatBytes, mediaThumbUrl } from '@/utils/format'
 import { useUiSyncStore } from '@/stores/uiSync'
 
@@ -40,12 +45,20 @@ const overview = ref<LibraryOverview | null>(null)
 const loading = ref(true)
 const scanStarting = ref(false)
 
-// 随机探索状态
+// 随机探索与无限续杯状态
 const rollingAlbum = ref(false)
 const randomFeed = ref<MediaWithContext[]>([])
 const loadingRandomFeed = ref(false)
+const appendingRandomFeed = ref(false)
+const infiniteRandomEnabled = ref(false)
 const randomLightboxOpen = ref(false)
 const randomLightboxIdx = ref(0)
+const randomSentinelRef = ref<HTMLElement | null>(null)
+let randomObserver: IntersectionObserver | null = null
+
+const { columns: randomMasonryCols } = useMasonryColumns(randomFeed, {
+  hasCaptionFooter: true,
+})
 
 const searchQuery = ref('')
 const searching = ref(false)
@@ -70,12 +83,56 @@ async function loadOverview() {
 async function refreshRandomFeed() {
   loadingRandomFeed.value = true
   try {
-    const res = await fetchRandomMedia({ limit: 12, mediaType: 'image' })
+    const res = await fetchRandomMedia({ limit: 18, mediaType: 'image' })
     randomFeed.value = res.items
   } finally {
     loadingRandomFeed.value = false
   }
 }
+
+async function appendMoreRandomFeed(batchSize = 18) {
+  if (appendingRandomFeed.value || loadingRandomFeed.value) return
+  appendingRandomFeed.value = true
+  try {
+    const existingIds = randomFeed.value.map((m) => m.id)
+    const res = await fetchRandomMedia({
+      limit: batchSize,
+      mediaType: 'image',
+      excludeIds: existingIds,
+    })
+    if (res.items.length > 0) {
+      const seen = new Set(existingIds)
+      const fresh = res.items.filter((item) => !seen.has(item.id))
+      // 若全库图片均已在当前流展示过，则允许循环拼接新洗牌批次以保持无限流不断流
+      randomFeed.value = [...randomFeed.value, ...(fresh.length > 0 ? fresh : res.items)]
+    }
+  } finally {
+    appendingRandomFeed.value = false
+  }
+}
+
+function setupRandomInfiniteObserver() {
+  randomObserver?.disconnect()
+  if (!infiniteRandomEnabled.value || !randomSentinelRef.value) return
+  randomObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries[0]?.isIntersecting) {
+        appendMoreRandomFeed(18)
+      }
+    },
+    { rootMargin: '520px 0px' },
+  )
+  randomObserver.observe(randomSentinelRef.value)
+}
+
+watch(infiniteRandomEnabled, (enabled) => {
+  if (enabled) {
+    appendMoreRandomFeed(18)
+    nextTick(() => setupRandomInfiniteObserver())
+  } else {
+    randomObserver?.disconnect()
+  }
+})
 
 async function openRandomBlindBox(unreadOnly: boolean) {
   rollingAlbum.value = true
@@ -107,6 +164,16 @@ async function handleToggleRandomItemFav(item: MediaWithContext) {
 function openRandomLightbox(idx: number) {
   randomLightboxIdx.value = idx
   randomLightboxOpen.value = true
+  if (idx >= randomFeed.value.length - 3) {
+    appendMoreRandomFeed(18)
+  }
+}
+
+function handleRandomLightboxPageChange(idx: number, _item: MediaItem) {
+  randomLightboxIdx.value = idx
+  if (idx >= randomFeed.value.length - 3) {
+    appendMoreRandomFeed(18)
+  }
 }
 
 watch(searchQuery, (q) => {
@@ -145,10 +212,12 @@ async function startInitialScan() {
 
 onMounted(async () => {
   await Promise.all([loadOverview(), refreshRandomFeed()])
+  nextTick(() => setupRandomInfiniteObserver())
 })
 
 onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer)
+  randomObserver?.disconnect()
 })
 </script>
 
@@ -391,28 +460,139 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- 随机神图探索流（随便看看） -->
+    <!-- 随机神图探索流（支持原比例瀑布流与无限续杯） -->
     <section v-if="randomFeed.length > 0" class="mt-8">
-      <div class="mb-4 flex items-center justify-between">
-        <div>
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2">
           <h2 class="inline-flex items-center gap-2 text-lg font-semibold text-white">
             <Sparkles class="h-5 w-5 text-amber-400" />
             随机神图探索
           </h2>
+          <span class="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
+            {{ randomFeed.length }}P
+          </span>
         </div>
 
-        <button
-          type="button"
-          :disabled="loadingRandomFeed"
-          class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-card px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 disabled:opacity-50"
-          @click="refreshRandomFeed"
-        >
-          <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingRandomFeed }" />
-          换一批
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- 原比例瀑布流 vs 3:4 网格切换胶囊 -->
+          <div class="flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card p-1">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
+              :class="
+                uiSyncStore.galleryLayout === 'masonry'
+                  ? 'bg-accent text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              title="按照片真实长宽比排布，完整展示横版宽景大片"
+              @click="uiSyncStore.setGalleryLayout('masonry')"
+            >
+              <Columns2 class="h-3.5 w-3.5" />
+              <span>原比例</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
+              :class="
+                uiSyncStore.galleryLayout === 'grid'
+                  ? 'bg-accent text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              title="统一 3:4 海报比例整齐排列"
+              @click="uiSyncStore.setGalleryLayout('grid')"
+            >
+              <LayoutGrid class="h-3.5 w-3.5" />
+              <span>3:4</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition"
+            :class="
+              infiniteRandomEnabled
+                ? 'border-amber-400/50 bg-amber-400/15 text-amber-300'
+                : 'border-canvas-border bg-canvas-card text-zinc-300 hover:border-zinc-600'
+            "
+            title="开启后向下滚动到底部将源源不断自动加载新神图"
+            @click="infiniteRandomEnabled = !infiniteRandomEnabled"
+          >
+            <Sparkles class="h-3.5 w-3.5" />
+            <span>{{ infiniteRandomEnabled ? '触底无限流：开' : '无限流' }}</span>
+          </button>
+
+          <button
+            type="button"
+            :disabled="loadingRandomFeed"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-card px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 disabled:opacity-50"
+            @click="refreshRandomFeed"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingRandomFeed }" />
+            重新洗牌
+          </button>
+        </div>
       </div>
 
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 sm:gap-4">
+      <!-- 布局模式 A：原比例无裁切多列瀑布流 -->
+      <div
+        v-if="uiSyncStore.galleryLayout === 'masonry'"
+        class="flex items-start gap-3 sm:gap-4"
+      >
+        <div
+          v-for="(col, colIdx) in randomMasonryCols"
+          :key="`rand-col-${colIdx}`"
+          class="flex min-w-0 flex-1 flex-col gap-3 sm:gap-4"
+        >
+          <div
+            v-for="entry in col"
+            :key="entry.item.id"
+            class="group relative flex flex-col overflow-hidden rounded-2xl border border-canvas-border bg-canvas-card transition hover:-translate-y-0.5 hover:border-zinc-700"
+          >
+            <div
+              class="relative w-full cursor-pointer overflow-hidden"
+              :style="masonryMediaBoxStyle(entry.item)"
+              @click="openRandomLightbox(entry.index)"
+            >
+              <img
+                :src="mediaThumbUrl(entry.item.id)"
+                :alt="entry.item.fileName"
+                loading="lazy"
+                decoding="async"
+                class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+              />
+              <button
+                type="button"
+                class="absolute right-2 top-2 z-10 rounded-lg p-1.5 backdrop-blur-sm transition"
+                :class="
+                  entry.item.isFavorite
+                    ? 'bg-rose-500 text-white opacity-100'
+                    : 'bg-black/55 text-zinc-200 opacity-75 hover:bg-rose-500 hover:text-white'
+                "
+                title="收入单张精选墙"
+                @click.stop="handleToggleRandomItemFav(entry.item)"
+              >
+                <Heart class="h-3.5 w-3.5" :class="{ 'fill-current': entry.item.isFavorite }" />
+              </button>
+            </div>
+
+            <RouterLink
+              :to="`/albums/${entry.item.albumId}`"
+              class="truncate px-3 py-2 text-[11px] text-zinc-400 hover:text-accent"
+              :title="`${entry.item.coserName} · ${entry.item.albumTitle}`"
+            >
+              <span class="font-medium text-zinc-200">{{ entry.item.coserName }}</span>
+              <span class="mx-1 text-zinc-600">·</span>
+              <span>{{ entry.item.albumTitle }}</span>
+            </RouterLink>
+          </div>
+        </div>
+      </div>
+
+      <!-- 布局模式 B：整齐 3:4 海报网格 -->
+      <div
+        v-else
+        class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 sm:gap-4"
+      >
         <div
           v-for="(item, idx) in randomFeed"
           :key="item.id"
@@ -427,6 +607,7 @@ onBeforeUnmount(() => {
               :src="mediaThumbUrl(item.id)"
               :alt="item.fileName"
               loading="lazy"
+              decoding="async"
               class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
             />
             <button
@@ -455,10 +636,33 @@ onBeforeUnmount(() => {
           </RouterLink>
         </div>
       </div>
+
+      <!-- 续杯加载控制区（灯箱内向右划到底也会自动静默续杯） -->
+      <div ref="randomSentinelRef" class="mt-5 flex flex-wrap items-center justify-center gap-3">
+        <button
+          type="button"
+          :disabled="appendingRandomFeed"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-card px-5 py-2 text-xs font-medium text-zinc-200 transition hover:border-accent hover:text-accent disabled:opacity-50"
+          @click="appendMoreRandomFeed(18)"
+        >
+          <RefreshCw v-if="appendingRandomFeed" class="h-3.5 w-3.5 animate-spin" />
+          <Plus v-else class="h-3.5 w-3.5" />
+          <span>{{ appendingRandomFeed ? '正在抽取新神图...' : '继续加载 18 张不重复神图' }}</span>
+        </button>
+
+        <button
+          v-if="!infiniteRandomEnabled"
+          type="button"
+          class="text-xs text-zinc-400 underline-offset-4 hover:text-amber-300 hover:underline"
+          @click="infiniteRandomEnabled = true"
+        >
+          开启触底自动无限刷图 →
+        </button>
+      </div>
     </section>
 
     <!-- 最近新增入库作品 -->
-    <section v-if="overview && overview.recentAlbums.length > 0" class="mt-8">
+    <section v-if="overview && overview.recentAlbums.length > 0" class="mt-10">
       <div class="mb-4 flex items-center justify-between">
         <h2 class="text-lg font-semibold text-white">最近新增入库</h2>
         <RouterLink
@@ -482,6 +686,7 @@ onBeforeUnmount(() => {
       album-title="随机神图探索"
       :allow-switch-webtoon="false"
       @close="randomLightboxOpen = false"
+      @page-change="handleRandomLightboxPageChange"
     />
   </div>
 </template>

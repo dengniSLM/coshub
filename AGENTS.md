@@ -19,6 +19,7 @@
   - 第一阶段细化实施计划：[docs/04-phase1-implementation-plan.md](./docs/04-phase1-implementation-plan.md)
   - 第二阶段细化实施计划：[docs/05-phase2-implementation-plan.md](./docs/05-phase2-implementation-plan.md)
   - 第三阶段细化实施计划：[docs/06-phase3-implementation-plan.md](./docs/06-phase3-implementation-plan.md)
+  - 第四阶段细化实施计划：[docs/07-phase4-implementation-plan.md](./docs/07-phase4-implementation-plan.md)
 
 ---
 
@@ -39,15 +40,16 @@
 3. **隔离编码与自测**：
    - 进入 `.worktrees/<id>-<slug>` 目录完成编码、单元测试、前后端构建检查及联调验证。
 4. **推送与提 PR**：
-   - 按全局 Git Commit 规范提交变更（不得未经确认静默乱提，Commit 信息使用规范中文语义化描述），推送分支至远端并创建关联该 Issue 的 Pull Request（在 PR 正文中包含 `Closes #<id>`、变更要点与验证结果）。
-5. **合并 PR、关闭 Issue 与清理 Worktree**：
-   - PR 验证通过并合并入 `main` 后，确认关联 Issue 已关闭；
-   - 回到主工作区同步最新 `main`，并彻底移除已完成的 Worktree 与临时分支：
+   - 子任务编码与构建自测通过后，无需额外询问，直接按规范中文语义化 Commit 信息（如 `feat(<scope>): [P4-x] ...`）提交变更，推送分支至远端并创建关联该 Issue 的 Pull Request（在 PR 正文中包含 `Closes #<id>`、变更要点与验证结果）。
+5. **合并 PR、关闭 Issue、清理 Worktree 与阶段汇报**：
+   - 直接合并 PR 入 `main` 并确认关联 Issue 已自动关闭；
+   - 回到主工作区同步最新 `main`，彻底移除已完成的 Worktree 与临时分支：
      ```bash
      git checkout main && git pull --ff-only
      git worktree remove .worktrees/<id>-<slug>
      git branch -d feat/<id>-<slug>
      ```
+   - 闭环清理完毕后，向用户汇报本阶段子任务交付成果及下一子任务计划，待用户确认后再启动下一子任务。
 
 ### 2. 轻量微调豁免原则（灵活把控尺度）
 - 若属于**极小规模改动**——例如纯文档补充/修订、拼写或文案微调、简单配置项调整、或仅涉及寥寥数行代码且风险极低的顺手小修补——**无需**强行创建 Issue、Worktree 和 PR，可直接在主工作区修改并按规范提交，避免流程过度僵化。

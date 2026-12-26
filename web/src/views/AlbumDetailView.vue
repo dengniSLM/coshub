@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
+  ArrowRight,
   Columns2,
   ScrollText,
   Film,
@@ -15,10 +16,12 @@ import {
   CheckCircle2,
   RotateCcw,
   BookmarkCheck,
+  Dices,
   X,
 } from '@lucide/vue'
 import {
   fetchAlbumDetail,
+  fetchRandomAlbum,
   patchAlbum,
   toggleAlbumFavorite,
   toggleMediaFavorite,
@@ -29,6 +32,7 @@ import {
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
 import WebtoonReader from '@/components/reader/WebtoonReader.vue'
 import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
+import { masonryMediaBoxStyle, useMasonryColumns } from '@/composables/useMasonryColumns'
 import { formatBytes, formatDuration, mediaThumbUrl } from '@/utils/format'
 import { smartBack, useUiSyncStore } from '@/stores/uiSync'
 
@@ -44,6 +48,7 @@ const albumId = computed(() => Number(route.params.id))
 const album = ref<AlbumDetail | null>(null)
 const loading = ref(true)
 const errorMsg = ref('')
+const rollingNextRandom = ref(false)
 
 const selectedSectionId = ref<number | 'all' | 'root'>('all')
 const mediaTypeFilter = ref<'all' | 'image' | 'video'>('all')
@@ -51,6 +56,9 @@ const denseGrid = ref(false)
 
 const readerMode = ref<'closed' | 'lightbox' | 'webtoon'>('closed')
 const readerStartIndex = ref(0)
+// 当用户在灯箱或条漫内点击「连看下一期 / 随机下一套」跳转路由时，加载完新套图自动沿用相同阅读模式秒开
+let pendingSeamlessReaderMode: 'lightbox' | 'webtoon' | null = null
+
 const lastViewedFilteredIdx = ref<number | null>(null)
 const highlightedGridIdx = ref<number | null>(null)
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
@@ -91,6 +99,10 @@ const filteredItems = computed<MediaItem[]>(() => {
 
 const displayedGridItems = computed(() => filteredItems.value.slice(0, visibleLimit.value))
 
+const { columns: masonryGridCols } = useMasonryColumns(displayedGridItems, {
+  dense: denseGrid,
+})
+
 const canContinueReading = computed(() => {
   if (!album.value) return false
   return album.value.readStatus === 1 && album.value.lastReadIndex > 0
@@ -124,6 +136,8 @@ async function loadAlbum() {
   if (!albumId.value) return
   loading.value = true
   errorMsg.value = ''
+  const autoOpenMode = pendingSeamlessReaderMode
+  pendingSeamlessReaderMode = null
   syncMobileHeader()
   try {
     album.value = await fetchAlbumDetail(albumId.value)
@@ -131,6 +145,11 @@ async function loadAlbum() {
     mediaTypeFilter.value = 'all'
     visibleLimit.value = BATCH_STEP
     syncMobileHeader()
+    if (autoOpenMode && album.value.mediaItems.length > 0) {
+      openReader(autoOpenMode, 0)
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' })
+    }
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载套图失败'
   } finally {
@@ -184,6 +203,39 @@ function handleCloseReader() {
       el.scrollIntoView({ block: 'center', behavior: 'auto' })
     }
   })
+}
+
+function handleReaderNavigateAlbum(targetAlbumId: number) {
+  if (!targetAlbumId || targetAlbumId === albumId.value) return
+  if (readerMode.value === 'lightbox' || readerMode.value === 'webtoon') {
+    pendingSeamlessReaderMode = readerMode.value
+  }
+  router.push(`/albums/${targetAlbumId}`)
+}
+
+async function handleRandomNextAlbum(keepReaderMode = false) {
+  if (rollingNextRandom.value) return
+  rollingNextRandom.value = true
+  try {
+    let target
+    try {
+      target = await fetchRandomAlbum({ unreadOnly: true })
+    } catch {
+      target = await fetchRandomAlbum({ unreadOnly: false })
+    }
+    if (target && target.id) {
+      if (keepReaderMode && (readerMode.value === 'lightbox' || readerMode.value === 'webtoon')) {
+        pendingSeamlessReaderMode = readerMode.value
+      }
+      if (target.id === albumId.value && pendingSeamlessReaderMode) {
+        readerStartIndex.value = 0
+        return
+      }
+      router.push(`/albums/${target.id}`)
+    }
+  } finally {
+    rollingNextRandom.value = false
+  }
 }
 
 function continueFromLastProgress() {
@@ -349,7 +401,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mx-auto max-w-7xl px-4 py-4 sm:px-6 sm:py-6 lg:px-8">
-    <div class="flex items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <button
         type="button"
         class="hidden items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-white md:inline-flex"
@@ -359,13 +411,38 @@ onBeforeUnmount(() => {
         返回上一页
       </button>
 
-      <RouterLink
-        v-if="album"
-        :to="`/cosers/${album.coserId}`"
-        class="ml-auto text-xs font-medium text-accent hover:underline"
-      >
-        查看 {{ album.coserName }} 的全部作品 →
-      </RouterLink>
+      <div v-if="album" class="ml-auto flex flex-wrap items-center gap-3 text-xs">
+        <RouterLink
+          v-if="album.prevAlbum"
+          :to="`/albums/${album.prevAlbum.id}`"
+          class="hidden max-w-[11rem] items-center gap-1 truncate text-zinc-400 transition hover:text-white sm:inline-flex"
+          :title="`上一期：${album.prevAlbum.issueCode} ${album.prevAlbum.themeTitle}`"
+        >
+          <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
+          <span class="truncate">
+            {{ album.prevAlbum.issueCode || '上一期' }} {{ album.prevAlbum.themeTitle }}
+          </span>
+        </RouterLink>
+
+        <RouterLink
+          v-if="album.nextAlbum"
+          :to="`/albums/${album.nextAlbum.id}`"
+          class="hidden max-w-[11rem] items-center gap-1 truncate text-zinc-300 transition hover:text-accent sm:inline-flex"
+          :title="`下一期：${album.nextAlbum.issueCode} ${album.nextAlbum.themeTitle}`"
+        >
+          <span class="truncate">
+            {{ album.nextAlbum.issueCode || '下一期' }} {{ album.nextAlbum.themeTitle }}
+          </span>
+          <ArrowRight class="h-3.5 w-3.5 shrink-0" />
+        </RouterLink>
+
+        <RouterLink
+          :to="`/cosers/${album.coserId}`"
+          class="font-medium text-accent hover:underline"
+        >
+          查看 {{ album.coserName }} 全部作品 →
+        </RouterLink>
+      </div>
     </div>
 
     <div v-if="loading" class="py-20 text-center text-sm text-zinc-500">正在加载套图内容...</div>
@@ -555,7 +632,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- 子分组切换栏与媒体类型过滤 -->
+      <!-- 子分组切换栏、媒体过滤与瀑布流/3:4 网格切换 -->
       <section class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div class="smooth-x-scroll flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
@@ -601,7 +678,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="flex items-center gap-2 self-end sm:self-auto">
+        <div class="flex flex-wrap items-center gap-2 self-end sm:self-auto">
           <div
             v-if="album.imageCount > 0 && album.videoCount > 0"
             class="flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card p-1"
@@ -632,21 +709,125 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
+          <!-- 原比例瀑布流 vs 3:4 网格切换 -->
+          <div class="flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card p-1">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
+              :class="
+                uiSyncStore.galleryLayout === 'masonry'
+                  ? 'bg-accent text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              title="按照片真实长宽比排布，完整展示横版宽幅摄影大片"
+              @click="uiSyncStore.setGalleryLayout('masonry')"
+            >
+              <Columns2 class="h-3.5 w-3.5" />
+              <span>原比例</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
+              :class="
+                uiSyncStore.galleryLayout === 'grid'
+                  ? 'bg-accent text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              title="统一 3:4 海报比例整齐网格"
+              @click="uiSyncStore.setGalleryLayout('grid')"
+            >
+              <LayoutGrid class="h-3.5 w-3.5" />
+              <span>3:4</span>
+            </button>
+          </div>
+
           <button
             type="button"
             class="inline-flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"
-            title="切换缩略图网格密度"
+            title="切换缩略图列数密度"
             @click="denseGrid = !denseGrid"
           >
-            <LayoutGrid class="h-3.5 w-3.5" />
             <span>{{ denseGrid ? '紧凑' : '舒适' }}</span>
           </button>
         </div>
       </section>
 
-      <!-- 缩略图挑图网格 -->
+      <!-- 缩略图挑图画廊（支持原比例无裁切瀑布流与整齐 3:4 网格） -->
       <section class="mt-4">
+        <!-- 布局 A：原比例最短列瀑布流 -->
         <div
+          v-if="uiSyncStore.galleryLayout === 'masonry'"
+          class="flex items-start"
+          :class="denseGrid ? 'gap-2 sm:gap-2.5' : 'gap-2.5 sm:gap-3.5'"
+        >
+          <div
+            v-for="(col, colIdx) in masonryGridCols"
+            :key="`alb-col-${colIdx}`"
+            class="flex min-w-0 flex-1 flex-col"
+            :class="denseGrid ? 'gap-2 sm:gap-2.5' : 'gap-2.5 sm:gap-3.5'"
+          >
+            <div
+              v-for="entry in col"
+              :key="entry.item.id"
+              :data-grid-idx="entry.index"
+              class="group relative w-full cursor-pointer overflow-hidden rounded-xl border transition hover:border-accent/80 hover:shadow-lg"
+              :class="
+                highlightedGridIdx === entry.index
+                  ? 'border-accent ring-2 ring-accent ring-offset-2 ring-offset-canvas'
+                  : 'border-canvas-border'
+              "
+              :style="masonryMediaBoxStyle(entry.item)"
+              @click="openReader('lightbox', entry.index)"
+            >
+              <img
+                :src="mediaThumbUrl(entry.item.id)"
+                :alt="entry.item.fileName"
+                loading="lazy"
+                decoding="async"
+                class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+              />
+
+              <span
+                class="absolute left-1.5 top-1.5 rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur-sm"
+              >
+                {{ entry.index + 1 }}
+              </span>
+
+              <button
+                type="button"
+                class="absolute right-1.5 top-1.5 z-10 rounded-lg p-1.5 backdrop-blur-sm transition"
+                :class="
+                  entry.item.isFavorite
+                    ? 'bg-rose-500 text-white opacity-100'
+                    : 'bg-black/55 text-zinc-200 opacity-75 hover:bg-rose-500 hover:text-white sm:opacity-0 sm:group-hover:opacity-100'
+                "
+                title="精选此画面"
+                @click.stop="handleToggleGridMediaFav(entry.item)"
+              >
+                <Heart class="h-3 w-3" :class="{ 'fill-current': entry.item.isFavorite }" />
+              </button>
+
+              <template v-if="entry.item.mediaType === 'video'">
+                <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
+                  <div
+                    class="flex h-10 w-10 items-center justify-center rounded-full bg-accent/90 text-white shadow-md transition group-hover:scale-110"
+                  >
+                    <Play class="ml-0.5 h-4 w-4" />
+                  </div>
+                </div>
+                <span
+                  class="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-300"
+                >
+                  {{ entry.item.durationSec ? formatDuration(entry.item.durationSec) : 'VIDEO' }}
+                </span>
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <!-- 布局 B：整齐 3:4 海报网格 -->
+        <div
+          v-else
           class="grid gap-2.5 sm:gap-3.5"
           :class="
             denseGrid
@@ -681,7 +862,6 @@ onBeforeUnmount(() => {
               {{ idx + 1 }}
             </span>
 
-            <!-- 单张红心精选按钮（移动端半透明微显可直接点击，桌面端悬停浮现） -->
             <button
               type="button"
               class="absolute right-1.5 top-1.5 z-10 rounded-lg p-1.5 backdrop-blur-sm transition"
@@ -723,6 +903,90 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
+      <!-- 底部相邻套图与随机连续漫游衔接栏 -->
+      <section class="mt-4 rounded-2xl border border-canvas-border bg-canvas-card p-4 sm:p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+          <span>{{ album.coserName }} · 连续漫游导航</span>
+          <button
+            type="button"
+            :disabled="rollingNextRandom"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-300 disabled:opacity-50"
+            @click="handleRandomNextAlbum(false)"
+          >
+            <Dices class="h-3.5 w-3.5 text-amber-400" :class="{ 'animate-spin': rollingNextRandom }" />
+            <span>随机抽一套未看</span>
+          </button>
+        </div>
+
+        <div
+          v-if="album.prevAlbum || album.nextAlbum"
+          class="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-2"
+        >
+          <RouterLink
+            v-if="album.prevAlbum"
+            :to="`/albums/${album.prevAlbum.id}`"
+            class="group flex items-center gap-3 rounded-xl border border-canvas-border bg-canvas-elevated p-3 transition hover:border-accent/60"
+          >
+            <ArrowLeft class="h-4 w-4 shrink-0 text-zinc-400 transition group-hover:-translate-x-0.5 group-hover:text-accent" />
+            <img
+              v-if="album.prevAlbum.coverMediaId"
+              :src="mediaThumbUrl(album.prevAlbum.coverMediaId)"
+              :alt="album.prevAlbum.themeTitle"
+              class="h-12 w-9 shrink-0 rounded-lg object-cover"
+            />
+            <div class="min-w-0 flex-1">
+              <div class="text-[11px] text-zinc-400">
+                上一期
+                <span v-if="album.prevAlbum.issueCode" class="ml-1 font-mono text-zinc-300">
+                  {{ album.prevAlbum.issueCode }}
+                </span>
+              </div>
+              <div class="truncate text-xs font-semibold text-white group-hover:text-accent sm:text-sm">
+                {{ album.prevAlbum.themeTitle }}
+              </div>
+              <div class="text-[11px] text-zinc-500">
+                {{ album.prevAlbum.imageCount }}P
+                <template v-if="album.prevAlbum.videoCount > 0">
+                  · {{ album.prevAlbum.videoCount }}V
+                </template>
+              </div>
+            </div>
+          </RouterLink>
+          <div v-else class="hidden sm:block" />
+
+          <RouterLink
+            v-if="album.nextAlbum"
+            :to="`/albums/${album.nextAlbum.id}`"
+            class="group flex items-center justify-end gap-3 rounded-xl border border-canvas-border bg-canvas-elevated p-3 text-right transition hover:border-accent/60"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="text-[11px] text-zinc-400">
+                <span v-if="album.nextAlbum.issueCode" class="mr-1 font-mono text-zinc-300">
+                  {{ album.nextAlbum.issueCode }}
+                </span>
+                下一期
+              </div>
+              <div class="truncate text-xs font-semibold text-white group-hover:text-accent sm:text-sm">
+                {{ album.nextAlbum.themeTitle }}
+              </div>
+              <div class="text-[11px] text-zinc-500">
+                {{ album.nextAlbum.imageCount }}P
+                <template v-if="album.nextAlbum.videoCount > 0">
+                  · {{ album.nextAlbum.videoCount }}V
+                </template>
+              </div>
+            </div>
+            <img
+              v-if="album.nextAlbum.coverMediaId"
+              :src="mediaThumbUrl(album.nextAlbum.coverMediaId)"
+              :alt="album.nextAlbum.themeTitle"
+              class="h-12 w-9 shrink-0 rounded-lg object-cover"
+            />
+            <ArrowRight class="h-4 w-4 shrink-0 text-zinc-400 transition group-hover:translate-x-0.5 group-hover:text-accent" />
+          </RouterLink>
+        </div>
+      </section>
+
       <!-- 模式一：全屏灯箱查看器 -->
       <LightboxViewer
         v-if="readerMode === 'lightbox'"
@@ -731,10 +995,15 @@ onBeforeUnmount(() => {
         :album-title="album.themeTitle"
         :album-id="album.id"
         :coser-id="album.coserId"
+        :coser-name="album.coserName"
+        :prev-album="album.prevAlbum"
+        :next-album="album.nextAlbum"
         @close="handleCloseReader"
         @switch-to-webtoon="switchToWebtoon"
         @page-change="handleReaderPageChange"
         @cover-updated="handleCoverUpdated"
+        @navigate-album="handleReaderNavigateAlbum"
+        @random-next-album="handleRandomNextAlbum(true)"
       />
 
       <!-- 模式二：全屏条漫纵向连续阅读器 -->
@@ -743,9 +1012,14 @@ onBeforeUnmount(() => {
         :items="filteredItems"
         :start-index="readerStartIndex"
         :album-title="album.themeTitle"
+        :coser-name="album.coserName"
+        :prev-album="album.prevAlbum"
+        :next-album="album.nextAlbum"
         @close="handleCloseReader"
         @switch-to-lightbox="switchToLightbox"
         @page-change="handleReaderPageChange"
+        @navigate-album="handleReaderNavigateAlbum"
+        @random-next-album="handleRandomNextAlbum(true)"
       />
 
       <!-- 编辑套图元数据弹窗 -->

@@ -17,11 +17,44 @@ export function smartBack(router: Router, fallbackPath = '/') {
   }
 }
 
+export type GalleryLayoutMode = 'masonry' | 'grid'
+
+const GALLERY_LAYOUT_STORAGE_KEY = 'coshub:galleryLayoutMode'
+
+function loadInitialGalleryLayout(): GalleryLayoutMode {
+  if (typeof window === 'undefined') return 'masonry'
+  try {
+    const saved = window.localStorage.getItem(GALLERY_LAYOUT_STORAGE_KEY)
+    if (saved === 'grid' || saved === 'masonry') return saved
+  } catch {
+    // ignore storage access error
+  }
+  return 'masonry'
+}
+
 export const useUiSyncStore = defineStore('uiSync', () => {
   // 移动端详情页顶部常驻栏的上下文信息
   const detailTitle = ref('')
   const detailSubtitle = ref('')
   const detailFallbackPath = ref('/')
+
+  // 全局画廊排布模式偏好（masonry: 原比例无裁切瀑布流, grid: 整齐 3:4 海报网格）
+  const galleryLayout = ref<GalleryLayoutMode>(loadInitialGalleryLayout())
+
+  function setGalleryLayout(mode: GalleryLayoutMode) {
+    galleryLayout.value = mode
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(GALLERY_LAYOUT_STORAGE_KEY, mode)
+      } catch {
+        // ignore storage write error
+      }
+    }
+  }
+
+  function toggleGalleryLayout() {
+    setGalleryLayout(galleryLayout.value === 'masonry' ? 'grid' : 'masonry')
+  }
 
   // KeepAlive 列表页卡片的无刷新增量状态补丁（用于在详情页产生阅读进度/收藏/封面修改后实时回显）
   const albumPatches = ref<Record<number, Partial<Album>>>({})
@@ -99,10 +132,13 @@ export const useUiSyncStore = defineStore('uiSync', () => {
     detailTitle,
     detailSubtitle,
     detailFallbackPath,
+    galleryLayout,
     albumPatches,
     coserPatches,
     setDetailHeader,
     clearDetailHeader,
+    setGalleryLayout,
+    toggleGalleryLayout,
     patchAlbumCache,
     clearFreshAlbumPatches,
     patchCoserCache,

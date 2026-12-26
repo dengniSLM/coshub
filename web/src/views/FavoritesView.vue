@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Heart, Images, Users, Sparkles, Play, Shuffle, Film } from '@lucide/vue'
+import {
+  Heart,
+  Images,
+  Users,
+  Sparkles,
+  Play,
+  Shuffle,
+  Film,
+  Columns2,
+  LayoutGrid,
+} from '@lucide/vue'
 import {
   fetchAlbums,
   fetchCosers,
@@ -15,6 +25,7 @@ import AlbumCard from '@/components/AlbumCard.vue'
 import CoserCard from '@/components/CoserCard.vue'
 import LightboxViewer from '@/components/reader/LightboxViewer.vue'
 import MobileFloatingNav from '@/components/MobileFloatingNav.vue'
+import { masonryMediaBoxStyle, useMasonryColumns } from '@/composables/useMasonryColumns'
 import { formatDuration, mediaThumbUrl } from '@/utils/format'
 import { useUiSyncStore } from '@/stores/uiSync'
 
@@ -35,6 +46,10 @@ const highlights = ref<MediaWithContext[]>([])
 const totalHighlights = ref(0)
 const loadingHighlights = ref(false)
 const PAGE_SIZE = 48
+
+const { columns: highlightMasonryCols } = useMasonryColumns(highlights, {
+  hasCaptionFooter: true,
+})
 
 const lightboxOpen = ref(false)
 const lightboxStartIdx = ref(0)
@@ -227,7 +242,39 @@ onMounted(() => {
           </select>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- 原比例瀑布流 vs 3:4 网格切换 -->
+          <div class="flex items-center gap-1 rounded-xl border border-canvas-border bg-canvas-card p-1">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
+              :class="
+                uiSyncStore.galleryLayout === 'masonry'
+                  ? 'bg-accent text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              title="按照片真实长宽比排布"
+              @click="uiSyncStore.setGalleryLayout('masonry')"
+            >
+              <Columns2 class="h-3.5 w-3.5" />
+              <span>原比例</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
+              :class="
+                uiSyncStore.galleryLayout === 'grid'
+                  ? 'bg-accent text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              title="统一 3:4 海报网格"
+              @click="uiSyncStore.setGalleryLayout('grid')"
+            >
+              <LayoutGrid class="h-3.5 w-3.5" />
+              <span>3:4</span>
+            </button>
+          </div>
+
           <button
             type="button"
             class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-card px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600"
@@ -260,6 +307,73 @@ onMounted(() => {
         </p>
       </div>
 
+      <!-- 布局 A：原比例瀑布流 -->
+      <div
+        v-else-if="uiSyncStore.galleryLayout === 'masonry'"
+        class="flex items-start gap-3 sm:gap-4"
+      >
+        <div
+          v-for="(col, colIdx) in highlightMasonryCols"
+          :key="`fav-col-${colIdx}`"
+          class="flex min-w-0 flex-1 flex-col gap-3 sm:gap-4"
+        >
+          <div
+            v-for="entry in col"
+            :key="entry.item.id"
+            class="group relative flex flex-col overflow-hidden rounded-2xl border border-canvas-border bg-canvas-card transition hover:-translate-y-0.5 hover:border-zinc-700"
+          >
+            <div
+              class="relative w-full cursor-pointer overflow-hidden"
+              :style="masonryMediaBoxStyle(entry.item)"
+              @click="openHighlightLightbox(entry.index)"
+            >
+              <img
+                :src="mediaThumbUrl(entry.item.id)"
+                :alt="entry.item.fileName"
+                loading="lazy"
+                decoding="async"
+                class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+              />
+
+              <button
+                type="button"
+                class="absolute right-2 top-2 z-10 rounded-lg bg-rose-500/90 p-1.5 text-white shadow backdrop-blur-sm transition hover:bg-zinc-900/80"
+                title="取消精选"
+                @click.stop="handleToggleCardFav(entry.item)"
+              >
+                <Heart class="h-3.5 w-3.5 fill-current" />
+              </button>
+
+              <template v-if="entry.item.mediaType === 'video'">
+                <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
+                  <div class="flex h-10 w-10 items-center justify-center rounded-full bg-accent/90 text-white">
+                    <Play class="ml-0.5 h-4 w-4" />
+                  </div>
+                </div>
+                <span
+                  class="absolute bottom-2 right-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300"
+                >
+                  {{ entry.item.durationSec ? formatDuration(entry.item.durationSec) : 'VIDEO' }}
+                </span>
+              </template>
+            </div>
+
+            <div class="flex items-center justify-between gap-1.5 px-3 py-2.5 text-xs">
+              <RouterLink
+                :to="`/albums/${entry.item.albumId}`"
+                class="min-w-0 flex-1 truncate text-zinc-300 hover:text-accent"
+                :title="`${entry.item.coserName} · ${entry.item.albumTitle}`"
+              >
+                <span class="font-medium text-white">{{ entry.item.coserName }}</span>
+                <span class="mx-1 text-zinc-600">·</span>
+                <span>{{ entry.item.albumTitle }}</span>
+              </RouterLink>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 布局 B：整齐 3:4 海报网格 -->
       <div
         v-else
         class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 sm:gap-4"
@@ -278,6 +392,7 @@ onMounted(() => {
               :src="mediaThumbUrl(item.id)"
               :alt="item.fileName"
               loading="lazy"
+              decoding="async"
               class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
             />
 
@@ -373,7 +488,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 精选墙全屏灯箱（支持跨套图连看与一键溯源看原套图） -->
+    <!-- 精选墙全屏灯箱（支持跨套图连看与一键溯源看原套图 / Coser 主页） -->
     <LightboxViewer
       v-if="lightboxOpen"
       :items="highlights"

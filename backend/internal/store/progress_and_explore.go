@@ -131,17 +131,57 @@ LIMIT 1`, whereClause)
 	return a, err
 }
 
-// GetRandomMedia 随机抽取单张图片/视频列表（优先返回缩略图已就绪的条目以实现首屏秒亮）
-func (s *Store) GetRandomMedia(ctx context.Context, limit int, mediaType string) ([]MediaWithContext, error) {
+// SanitizeExcludeIDs 过滤去重并截断待排除的媒体 ID 列表（仅保留正整数，上限 maxCount）
+func SanitizeExcludeIDs(raw []int64, maxCount int) []int64 {
+	if len(raw) == 0 || maxCount <= 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, min(len(raw), maxCount))
+	out := make([]int64, 0, min(len(raw), maxCount))
+	for _, id := range raw {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		if len(out) >= maxCount {
+			break
+		}
+	}
+	return out
+}
+
+// GetRandomMedia 随机抽取单张图片/视频列表（优先返回缩略图已就绪条目；支持 excludeIDs 排除当前会话已看条目，池耗尽时自动回退）
+func (s *Store) GetRandomMedia(ctx context.Context, limit int, mediaType string, excludeIDs ...int64) ([]MediaWithContext, error) {
 	if limit <= 0 || limit > 60 {
 		limit = 18
 	}
 
+	cleanExcludes := SanitizeExcludeIDs(excludeIDs, 500)
+	items, err := s.queryRandomMediaOnce(ctx, limit, mediaType, cleanExcludes)
+	if err != nil {
+		return nil, err
+	}
+	// 若因库内总量小于排除列表导致本轮为空，自动清空排除约束回退抽取一轮，保障无限流不断流
+	if len(items) == 0 && len(cleanExcludes) > 0 {
+		return s.queryRandomMediaOnce(ctx, limit, mediaType, nil)
+	}
+	return items, nil
+}
+
+func (s *Store) queryRandomMediaOnce(ctx context.Context, limit int, mediaType string, excludeIDs []int64) ([]MediaWithContext, error) {
 	var conds []string
 	var args []any
 	if mt := strings.TrimSpace(mediaType); mt == "image" || mt == "video" {
 		args = append(args, mt)
 		conds = append(conds, fmt.Sprintf("m.media_type = $%d", len(args)))
+	}
+	if len(excludeIDs) > 0 {
+		args = append(args, excludeIDs)
+		conds = append(conds, fmt.Sprintf("NOT (m.id = ANY($%d))", len(args)))
 	}
 
 	whereClause := ""
