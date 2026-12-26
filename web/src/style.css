@@ -95,3 +95,23 @@
 .smooth-x-scroll::-webkit-scrollbar {
   display: none;
 }
+
+/* 彻底屏蔽 iPhone Safari 长按呼出菜单、系统放大镜 (Magnifier Loupe) 与拖拽高亮 */
+.no-ios-callout {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 仅在触屏设备（iPhone / iPad）启用视频上半屏透明手势层，桌面鼠标端保持原生悬停控制条直通 */
+.touch-video-gesture-layer {
+  pointer-events: none;
+}
+
+@media (hover: none), (any-pointer: coarse) {
+  .touch-video-gesture-layer {
+    pointer-events: auto;
+  }
+}
