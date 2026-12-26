@@ -130,6 +130,7 @@ const toastMessage = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 
 // 视频播放回退转码、时间轴精准寻址、AB 循环、选集与倍速手势状态
+const PLAYBACK_RATE_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const
 const forceTranscode = ref(false)
 const autoPlayNextVideo = ref(true)
 const playbackRate = ref(1)
@@ -143,10 +144,59 @@ const abLoopB = ref<number | null>(null)
 const tempSpeedBoost = ref(false)
 let lastSavedVideoSec = 0
 let videoHoldTimer: ReturnType<typeof setTimeout> | null = null
+let videoSingleTapTimer: ReturnType<typeof setTimeout> | null = null
+let videoHoldTriggered = false
+let videoTouchMoved = false
 let videoTouchStartX = 0
 let videoTouchStartY = 0
 let lastVideoTapAt = 0
 let lastVideoTapX = 0
+
+const boostTargetRate = computed(() => (playbackRate.value >= 2 ? 3.0 : 2.0))
+const effectivePlaybackRate = computed(() =>
+  tempSpeedBoost.value ? boostTargetRate.value : playbackRate.value,
+)
+
+function formatRateLabel(rate: number): string {
+  return Number.isInteger(rate) ? `${rate.toFixed(1)}x` : `${rate}x`
+}
+
+// 绑定当前活跃槽位 (offset === 0) 的真实 HTMLVideoElement，避免 v-for 静态 ref 被编译为数组导致倍速与进度失效
+function getActiveVideoEl(): HTMLVideoElement | null {
+  const raw = videoEl.value as unknown
+  if (raw instanceof HTMLVideoElement) return raw
+  if (Array.isArray(raw)) {
+    const found = raw.find((item): item is HTMLVideoElement => item instanceof HTMLVideoElement)
+    return found ?? null
+  }
+  return null
+}
+
+function syncVideoPlaybackRate(target?: HTMLVideoElement | null) {
+  const el = target ?? getActiveVideoEl()
+  if (!el) return
+  const rate = effectivePlaybackRate.value
+  try {
+    if (el.defaultPlaybackRate !== rate) {
+      el.defaultPlaybackRate = rate
+    }
+    if (el.playbackRate !== rate) {
+      el.playbackRate = rate
+    }
+  } catch {
+    // 忽略极端流状态下浏览器拒绝变速的异常
+  }
+}
+
+function bindActiveVideoEl(el: unknown, isActiveSlide: boolean) {
+  if (!isActiveSlide) return
+  if (el instanceof HTMLVideoElement) {
+    videoEl.value = el
+    syncVideoPlaybackRate(el)
+  } else if (el === null) {
+    videoEl.value = null
+  }
+}
 
 // 原片 EXIF 拍摄参数与物理规格面板状态
 const showExifPanel = ref(false)
@@ -986,7 +1036,11 @@ function onTouchStart(e: TouchEvent) {
 
     const t = e.touches[0]
     const now = Date.now()
-    if (now - lastTapAt < 250 && Math.hypot(t.clientX - pointerStartX, t.clientY - pointerStartY) < 28) {
+    if (
+      currentItem.value?.mediaType === 'image' &&
+      now - lastTapAt < 250 &&
+      Math.hypot(t.clientX - pointerStartX, t.clientY - pointerStartY) < 28
+    ) {
       toggleDoubleZoom()
       lastTapAt = 0
       pointerActive = false
@@ -1059,9 +1113,9 @@ function stopSlideshow() {
 }
 
 function onVideoLoadedMetadata() {
-  applyPlaybackRate(playbackRate.value)
   const item = currentItem.value
-  const el = videoEl.value
+  const el = getActiveVideoEl()
+  syncVideoPlaybackRate(el)
   if (!item || !el) return
   if (isTranscodingStream.value) {
     if (transcodeStartOffset.value > 2) {
@@ -1076,10 +1130,42 @@ function onVideoLoadedMetadata() {
   }
 }
 
+function onVideoRateChange() {
+  const el = getActiveVideoEl() as
+    | (HTMLVideoElement & { webkitDisplayingFullscreen?: boolean })
+    | null
+  if (!el) return
+  // 若用户在 iOS 原生全屏播放器菜单中主动切换了倍速，反向同步回界面状态
+  if (el.webkitDisplayingFullscreen && !tempSpeedBoost.value && el.playbackRate > 0) {
+    playbackRate.value = Number(el.playbackRate.toFixed(2))
+    return
+  }
+  // 内联播放时若 WebKit 因加载或寻址将倍速重置回 1.0，自动恢复当前设定倍速
+  if (el.readyState >= 1 && Math.abs(el.playbackRate - effectivePlaybackRate.value) > 0.01) {
+    syncVideoPlaybackRate(el)
+  }
+}
+
+function toggleVideoPlayPause() {
+  const el = getActiveVideoEl()
+  if (!el) return
+  if (el.paused) {
+    el.play()
+      .then(() => {
+        syncVideoPlaybackRate(el)
+      })
+      .catch(() => {})
+  } else {
+    el.pause()
+    showControls.value = true
+  }
+}
+
 function seekVideoTo(targetAbsSec: number) {
   const item = currentItem.value
   if (!item || item.mediaType !== 'video') return
-  const maxDur = knownVideoDuration.value || videoEl.value?.duration || 0
+  const el = getActiveVideoEl()
+  const maxDur = knownVideoDuration.value || el?.duration || 0
   let clamped = Math.max(0, targetAbsSec)
   if (maxDur > 1) {
     clamped = Math.min(maxDur - 0.4, clamped)
@@ -1095,9 +1181,10 @@ function seekVideoTo(targetAbsSec: number) {
     return
   }
 
-  if (videoEl.value) {
-    videoEl.value.currentTime = clamped
+  if (el) {
+    el.currentTime = clamped
     videoRelativeTime.value = clamped
+    syncVideoPlaybackRate(el)
   }
 }
 
@@ -1145,6 +1232,13 @@ function cycleAbLoop() {
   }
 }
 
+function clearVideoSingleTapTimer() {
+  if (videoSingleTapTimer) {
+    clearTimeout(videoSingleTapTimer)
+    videoSingleTapTimer = null
+  }
+}
+
 function clearVideoHoldSpeed() {
   if (videoHoldTimer) {
     clearTimeout(videoHoldTimer)
@@ -1152,76 +1246,183 @@ function clearVideoHoldSpeed() {
   }
   if (tempSpeedBoost.value) {
     tempSpeedBoost.value = false
-    if (videoEl.value) {
-      videoEl.value.playbackRate = playbackRate.value
-    }
+    syncVideoPlaybackRate()
   }
 }
 
-function onVideoStageTouchStart(e: TouchEvent) {
+// iPhone / iPad 视频上半屏透明手势层：
+// 在 touchstart 同步调用 preventDefault() 彻底阻断 iOS Safari 长按系统放大镜与实况文本识字，
+// 同时完整支持长按临时倍速 (2.0x/3.0x)、双击左右快退/快进 10 秒、单击播放/暂停及左右滑翻页/下拉关闭。
+function onVideoOverlayTouchStart(e: TouchEvent) {
+  if (e.cancelable) {
+    e.preventDefault()
+  }
+  e.stopPropagation()
+
   if (e.touches.length !== 1) {
     clearVideoHoldSpeed()
+    clearVideoSingleTapTimer()
+    pointerActive = false
+    gestureAxis = 'none'
     return
   }
+
   const t = e.touches[0]
   videoTouchStartX = t.clientX
   videoTouchStartY = t.clientY
+  videoTouchMoved = false
+  videoHoldTriggered = false
+  beginSinglePointer(t.clientX, t.clientY)
 
-  // 检测左右侧双击快退/快进 10 秒（避开底部 56px 原生控制栏）
-  const target = e.currentTarget as HTMLElement | null
-  if (target) {
-    const rect = target.getBoundingClientRect()
-    if (t.clientY < rect.bottom - 56) {
-      const now = Date.now()
-      if (now - lastVideoTapAt < 280 && Math.abs(t.clientX - lastVideoTapX) < 48) {
-        const relX = (t.clientX - rect.left) / Math.max(1, rect.width)
-        if (relX < 0.36) {
-          e.preventDefault()
-          seekVideoBy(-10)
-          showToast('⏪ 快退 10 秒')
-          lastVideoTapAt = 0
-          return
-        }
-        if (relX > 0.64) {
-          e.preventDefault()
-          seekVideoBy(10)
-          showToast('⏩ 快进 10 秒')
-          lastVideoTapAt = 0
-          return
-        }
-      }
-      lastVideoTapAt = now
-      lastVideoTapX = t.clientX
-    }
-  }
-
-  // 长按 380ms 触发临时 2.0x 倍速播放，松手即恢复
   if (videoHoldTimer) clearTimeout(videoHoldTimer)
   videoHoldTimer = setTimeout(() => {
-    if (videoEl.value && !videoEl.value.paused) {
+    videoHoldTimer = null
+    if (videoTouchMoved) return
+    videoHoldTriggered = true
+    pointerActive = false
+    gestureAxis = 'none'
+    const el = getActiveVideoEl()
+    if (el && !el.paused) {
+      clearVideoSingleTapTimer()
       tempSpeedBoost.value = true
-      videoEl.value.playbackRate = 2.0
+      syncVideoPlaybackRate(el)
     }
-  }, 380)
+  }, 260)
 }
 
-function onVideoStageTouchMove(e: TouchEvent) {
+function onVideoOverlayTouchMove(e: TouchEvent) {
+  if (e.cancelable) {
+    e.preventDefault()
+  }
+  e.stopPropagation()
+
   if (e.touches.length !== 1) {
     clearVideoHoldSpeed()
     return
   }
+
   const t = e.touches[0]
-  if (Math.hypot(t.clientX - videoTouchStartX, t.clientY - videoTouchStartY) > 14) {
+  const dist = Math.hypot(t.clientX - videoTouchStartX, t.clientY - videoTouchStartY)
+
+  // 已进入长按倍速快进态时，容忍手指微幅晃动，持续保持倍速直至松手
+  if (tempSpeedBoost.value || videoHoldTriggered) {
+    return
+  }
+
+  if (dist > 12) {
+    videoTouchMoved = true
     if (videoHoldTimer) {
       clearTimeout(videoHoldTimer)
       videoHoldTimer = null
     }
+    clearVideoSingleTapTimer()
+  }
+
+  if (pointerActive) {
+    moveSinglePointer(t.clientX, t.clientY)
+  }
+}
+
+function onVideoOverlayTouchEnd(e: TouchEvent) {
+  if (e.cancelable) {
+    e.preventDefault()
+  }
+  e.stopPropagation()
+
+  if (videoHoldTimer) {
+    clearTimeout(videoHoldTimer)
+    videoHoldTimer = null
+  }
+
+  // 1. 若刚结束长按倍速手势，松手立即恢复原设定倍速，不触发单击暂停
+  if (tempSpeedBoost.value || videoHoldTriggered) {
+    videoHoldTriggered = false
+    clearVideoHoldSpeed()
+    pointerActive = false
+    gestureAxis = 'none'
+    return
+  }
+
+  const changed = e.changedTouches[0]
+  const endX = changed ? changed.clientX : videoTouchStartX
+  const endY = changed ? changed.clientY : videoTouchStartY
+
+  // 2. 若已发生滑动切页或下拉关闭手势，交给滑轨状态机结算
+  if (videoTouchMoved || (pointerActive && (gestureAxis === 'x' || gestureAxis === 'y'))) {
+    endSinglePointer(endX, endY)
+    return
+  }
+
+  pointerActive = false
+  gestureAxis = 'none'
+
+  // 3. 轻点手势：识别左右区域双击快退/快进 10 秒与单击播放/暂停
+  const target = e.currentTarget as HTMLElement | null
+  const rect = target?.getBoundingClientRect()
+  const now = Date.now()
+
+  if (rect && now - lastVideoTapAt < 260 && Math.abs(endX - lastVideoTapX) < 56) {
+    clearVideoSingleTapTimer()
+    lastVideoTapAt = 0
+    const relX = (endX - rect.left) / Math.max(1, rect.width)
+    if (relX < 0.36) {
+      seekVideoBy(-10)
+      showToast('⏪ 快退 10 秒')
+      return
+    }
+    if (relX > 0.64) {
+      seekVideoBy(10)
+      showToast('⏩ 快进 10 秒')
+      return
+    }
+    toggleVideoPlayPause()
+    return
+  }
+
+  lastVideoTapAt = now
+  lastVideoTapX = endX
+
+  const el = getActiveVideoEl()
+  if (!el) return
+
+  // 暂停态下在 touchend 用户手势栈内同步调用 play()，确保 100% 满足 iOS Safari 音频解锁规范
+  if (el.paused) {
+    el.play()
+      .then(() => {
+        syncVideoPlaybackRate(el)
+      })
+      .catch(() => {})
+    return
+  }
+
+  // 播放态下延迟 210ms 确认非双击后再暂停，保证双击快进全程连贯不卡顿
+  clearVideoSingleTapTimer()
+  videoSingleTapTimer = setTimeout(() => {
+    videoSingleTapTimer = null
+    const activeEl = getActiveVideoEl()
+    if (activeEl && !activeEl.paused) {
+      activeEl.pause()
+      showControls.value = true
+    }
+  }, 210)
+}
+
+function onVideoOverlayTouchCancel(e: TouchEvent) {
+  e.stopPropagation()
+  videoHoldTriggered = false
+  clearVideoHoldSpeed()
+  clearVideoSingleTapTimer()
+  if (pointerActive) {
+    pointerActive = false
+    gestureAxis = 'none'
+    snapBackTrack()
+    pullDownY.value = 0
   }
 }
 
 function onVideoTimeUpdate() {
   const item = currentItem.value
-  const el = videoEl.value
+  const el = getActiveVideoEl()
   if (!item || !el) return
   videoRelativeTime.value = el.currentTime
   const absSec = transcodeStartOffset.value + el.currentTime
@@ -1240,7 +1441,7 @@ function onVideoTimeUpdate() {
 
 function flushCurrentVideoProgress() {
   const item = currentItem.value
-  const el = videoEl.value
+  const el = getActiveVideoEl()
   if (!item || item.mediaType !== 'video' || !el) return
   const absSec = transcodeStartOffset.value + el.currentTime
   if (absSec > 1) {
@@ -1278,11 +1479,19 @@ function handleVideoEnded() {
   }
 }
 
-function applyPlaybackRate(rate: number) {
+function applyPlaybackRate(rate: number, silent = false) {
+  if (!Number.isFinite(rate) || rate <= 0) return
   playbackRate.value = rate
-  if (videoEl.value) {
-    videoEl.value.playbackRate = rate
+  syncVideoPlaybackRate()
+  if (!silent) {
+    showToast(`播放倍速：${formatRateLabel(rate)}`)
   }
+}
+
+function cyclePlaybackRate() {
+  const idx = PLAYBACK_RATE_OPTIONS.findIndex((r) => Math.abs(r - playbackRate.value) < 0.01)
+  const nextRate = PLAYBACK_RATE_OPTIONS[(idx + 1) % PLAYBACK_RATE_OPTIONS.length]
+  applyPlaybackRate(nextRate)
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -1356,13 +1565,9 @@ function onKeyDown(e: KeyboardEvent) {
       if (currentItem.value?.mediaType === 'image') {
         e.preventDefault()
         toggleSlideshow()
-      } else if (currentItem.value?.mediaType === 'video' && videoEl.value) {
+      } else if (currentItem.value?.mediaType === 'video') {
         e.preventDefault()
-        if (videoEl.value.paused) {
-          videoEl.value.play().catch(() => {})
-        } else {
-          videoEl.value.pause()
-        }
+        toggleVideoPlayPause()
       }
       break
   }
@@ -1394,6 +1599,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearVideoHoldSpeed()
+  clearVideoSingleTapTimer()
   if (trackAnimTimer) clearTimeout(trackAnimTimer)
   if (wheelResetTimer) clearTimeout(wheelResetTimer)
   stageResizeObserver?.disconnect()
@@ -1412,7 +1618,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    class="h-dvh-full fixed inset-x-0 top-0 z-50 flex select-none flex-col backdrop-blur-sm transition-colors duration-150"
+    class="no-ios-callout h-dvh-full fixed inset-x-0 top-0 z-50 flex select-none flex-col backdrop-blur-sm transition-colors duration-150"
     :style="{ backgroundColor: `rgba(0, 0, 0, ${backdropOpacity})` }"
   >
     <!-- 顶部浮动反馈 Toast -->
@@ -1659,21 +1865,39 @@ onBeforeUnmount(() => {
             {{ abLoopLabel }}
           </button>
 
+          <!-- 手机端紧凑一键切换倍速按钮；桌面端保留下拉框 -->
+          <button
+            type="button"
+            class="rounded-xl border px-2 py-1.5 font-mono text-xs font-medium transition sm:hidden"
+            :class="
+              playbackRate !== 1
+                ? 'border-amber-400 bg-amber-400/20 text-amber-300'
+                : 'border-white/15 bg-white/10 text-zinc-200'
+            "
+            title="点击循环切换播放倍速"
+            @click="cyclePlaybackRate"
+          >
+            {{ formatRateLabel(playbackRate) }}
+          </button>
+
           <select
             :value="playbackRate"
-            class="rounded-xl border border-white/15 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 outline-none"
+            class="hidden rounded-xl border px-2 py-1.5 text-xs outline-none transition sm:inline-block"
+            :class="
+              playbackRate !== 1
+                ? 'border-amber-400 bg-zinc-900 text-amber-300'
+                : 'border-white/15 bg-zinc-900 text-zinc-200'
+            "
             @change="applyPlaybackRate(Number(($event.target as HTMLSelectElement).value))"
           >
-            <option :value="0.75">0.75x</option>
-            <option :value="1">1.0x</option>
-            <option :value="1.25">1.25x</option>
-            <option :value="1.5">1.5x</option>
-            <option :value="2">2.0x</option>
+            <option v-for="rateOpt in PLAYBACK_RATE_OPTIONS" :key="rateOpt" :value="rateOpt">
+              {{ formatRateLabel(rateOpt) }}
+            </option>
           </select>
 
           <button
             type="button"
-            class="rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
+            class="hidden rounded-xl border px-2.5 py-1.5 text-xs font-medium transition sm:inline-flex"
             :class="
               isTranscodingStream
                 ? 'border-emerald-400 bg-emerald-400/20 text-emerald-300'
@@ -1876,40 +2100,61 @@ onBeforeUnmount(() => {
             />
           </template>
 
-          <!-- 模式 C：视频槽位（支持转码时间轴精准拖拽寻址、选集抽屉、AB 循环与触屏长按 2x 倍速/双击快进） -->
+          <!-- 模式 C：视频槽位（支持转码时间轴精准拖拽寻址、选集抽屉、AB 循环与触屏无放大镜长按倍速/双击快进） -->
           <template v-else-if="slide.item.mediaType === 'video'">
             <div
               v-if="slide.offset === 0"
-              class="relative flex h-full w-full max-w-5xl flex-col items-center justify-center px-2 py-3"
-              @touchstart="onVideoStageTouchStart"
-              @touchmove="onVideoStageTouchMove"
-              @touchend="clearVideoHoldSpeed"
-              @touchcancel="clearVideoHoldSpeed"
+              class="no-ios-callout relative flex h-full w-full max-w-5xl flex-col items-center justify-center px-2 py-3"
+              @contextmenu.prevent
             >
-              <!-- 长按 2x 倍速动效浮标 -->
+              <!-- 长按临时倍速动效浮标 -->
               <div
                 v-if="tempSpeedBoost"
                 class="pointer-events-none absolute top-6 z-30 inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-black/80 px-3.5 py-1 text-xs font-semibold text-amber-300 shadow-lg backdrop-blur-md"
               >
                 <Play class="h-3.5 w-3.5 fill-current" />
-                <span>2.0x 倍速快进中</span>
+                <span>{{ formatRateLabel(effectivePlaybackRate) }} 倍速快进中</span>
               </div>
 
-              <video
-                ref="videoEl"
-                :key="`${slide.item.id}-${isTranscodingStream}-${transcodeStartOffset}`"
-                :src="currentVideoSrc"
-                :poster="mediaThumbUrl(slide.item.id)"
-                controls
-                autoplay
-                playsinline
-                class="max-h-[68vh] w-full rounded-xl bg-black shadow-2xl"
-                @loadedmetadata="onVideoLoadedMetadata"
-                @timeupdate="onVideoTimeUpdate"
-                @pause="flushCurrentVideoProgress"
-                @error="handleVideoError"
-                @ended="handleVideoEnded"
-              />
+              <!-- 视频画面与触屏上半屏透明手势层包裹盒 -->
+              <div
+                class="no-ios-callout relative flex w-full items-center justify-center"
+                @contextmenu.prevent
+              >
+                <video
+                  :ref="(el) => bindActiveVideoEl(el, slide.offset === 0)"
+                  :key="`${slide.item.id}-${isTranscodingStream}-${transcodeStartOffset}`"
+                  :src="currentVideoSrc"
+                  :poster="mediaThumbUrl(slide.item.id)"
+                  controls
+                  autoplay
+                  playsinline
+                  webkit-playsinline
+                  class="no-ios-callout max-h-[66vh] w-full rounded-xl bg-black shadow-2xl"
+                  @contextmenu.prevent
+                  @loadedmetadata="onVideoLoadedMetadata"
+                  @loadeddata="syncVideoPlaybackRate()"
+                  @canplay="syncVideoPlaybackRate()"
+                  @play="syncVideoPlaybackRate()"
+                  @playing="syncVideoPlaybackRate()"
+                  @seeked="syncVideoPlaybackRate()"
+                  @ratechange="onVideoRateChange"
+                  @timeupdate="onVideoTimeUpdate"
+                  @pause="flushCurrentVideoProgress"
+                  @error="handleVideoError"
+                  @ended="handleVideoEnded"
+                />
+
+                <!-- 触屏端上半屏透明手势触控层（留出底部 56px 原生控制栏直通，阻断 iOS Safari 长按放大镜） -->
+                <div
+                  class="touch-video-gesture-layer no-ios-callout absolute inset-x-0 bottom-14 top-0 z-10 touch-none"
+                  @contextmenu.prevent
+                  @touchstart="onVideoOverlayTouchStart"
+                  @touchmove="onVideoOverlayTouchMove"
+                  @touchend="onVideoOverlayTouchEnd"
+                  @touchcancel="onVideoOverlayTouchCancel"
+                />
+              </div>
 
               <!-- FFmpeg 转码流专属可拖拽精准时间轴（解决实时 fMP4 转码流原生进度条无法拖拽与无总时长痛点） -->
               <div
@@ -1991,21 +2236,69 @@ onBeforeUnmount(() => {
                 </button>
               </div>
 
-              <div class="mt-2 flex flex-wrap items-center justify-center gap-3 text-xs text-zinc-400">
-                <span class="max-w-xs truncate">{{ slide.item.fileName }}</span>
-                <span>{{ formatBytes(slide.item.fileSizeBytes) }}</span>
+              <!-- 视频下方单手拇指快捷倍速分段栏与辅助开关（iPhone 竖屏零伸手一触即达） -->
+              <div
+                class="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-xs"
+                @click.stop
+                @mousedown.stop
+                @touchstart.stop
+                @touchmove.stop
+                @touchend.stop
+              >
+                <div class="inline-flex items-center rounded-xl border border-white/15 bg-zinc-900/90 p-0.5 backdrop-blur-md">
+                  <button
+                    v-for="rateOpt in PLAYBACK_RATE_OPTIONS"
+                    :key="`pill-${rateOpt}`"
+                    type="button"
+                    class="rounded-lg px-2 py-1 font-mono text-[11px] font-medium transition"
+                    :class="
+                      Math.abs(playbackRate - rateOpt) < 0.01
+                        ? rateOpt === 1
+                          ? 'bg-white/20 text-white shadow-sm'
+                          : 'bg-amber-400/25 text-amber-300 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    "
+                    @click="applyPlaybackRate(rateOpt)"
+                  >
+                    {{ formatRateLabel(rateOpt) }}
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  class="rounded-lg border px-2 py-0.5 text-[11px] sm:hidden"
+                  class="rounded-xl border px-2.5 py-1 text-[11px] font-medium transition sm:hidden"
                   :class="
                     abLoopA !== null
                       ? 'border-amber-400 bg-amber-400/20 text-amber-300'
-                      : 'border-white/15 bg-white/5 text-zinc-300'
+                      : 'border-white/15 bg-zinc-900/90 text-zinc-300'
                   "
-                  @click.stop="cycleAbLoop"
+                  @click="cycleAbLoop"
                 >
                   {{ abLoopLabel }}
                 </button>
+
+                <button
+                  type="button"
+                  class="rounded-xl border px-2.5 py-1 text-[11px] font-medium transition sm:hidden"
+                  :class="
+                    isTranscodingStream
+                      ? 'border-emerald-400 bg-emerald-400/20 text-emerald-300'
+                      : 'border-white/15 bg-zinc-900/90 text-zinc-300'
+                  "
+                  @click="toggleManualTranscode"
+                >
+                  {{ isTranscodingStream ? 'FFmpeg 转码' : '原码直出' }}
+                </button>
+              </div>
+
+              <div
+                class="mt-1.5 flex flex-wrap items-center justify-center gap-3 text-xs text-zinc-400"
+                @click.stop
+                @mousedown.stop
+                @touchstart.stop
+              >
+                <span class="max-w-[14rem] truncate sm:max-w-xs">{{ slide.item.fileName }}</span>
+                <span>{{ formatBytes(slide.item.fileSizeBytes) }}</span>
                 <label class="inline-flex cursor-pointer items-center gap-1.5 text-zinc-300">
                   <input
                     v-model="autoPlayNextVideo"
