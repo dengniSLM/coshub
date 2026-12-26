@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dengniSLM/coshub/backend/internal/ai"
 	"github.com/dengniSLM/coshub/backend/internal/archive"
 	"github.com/dengniSLM/coshub/backend/internal/config"
 	"github.com/dengniSLM/coshub/backend/internal/maintenance"
@@ -29,6 +30,7 @@ type Server struct {
 	media      *media.Processor
 	archiveMgr *archive.Manager
 	maintMgr   *maintenance.Manager
+	aiCoord    *ai.Coordinator
 	logger     *slog.Logger
 	startedAt  time.Time
 }
@@ -47,6 +49,13 @@ func WithArchiveManager(mgr *archive.Manager) RouterOption {
 func WithMaintenanceManager(mgr *maintenance.Manager) RouterOption {
 	return func(s *Server) {
 		s.maintMgr = mgr
+	}
+}
+
+// WithAICoordinator 为 HTTP 服务注入离线多模态 AI 视觉检索与两阶段索引协调调度器
+func WithAICoordinator(coord *ai.Coordinator) RouterOption {
+	return func(s *Server) {
+		s.aiCoord = coord
 	}
 }
 
@@ -122,6 +131,7 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Get("/albums/{id}", srv.handleGetAlbumDetail)
 		apiRouter.Patch("/albums/{id}", srv.handlePatchAlbum)
 		apiRouter.Post("/albums/{id}/favorite", srv.handleToggleAlbumFavorite)
+		apiRouter.Post("/albums/{id}/ai-tags", srv.handleAlbumAITagFeedback)
 		apiRouter.Put("/albums/{id}/progress", srv.handleUpdateAlbumProgress)
 
 		apiRouter.Get("/videos", srv.handleListVideos)
@@ -131,8 +141,13 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Get("/media/{id}/original", srv.handleMediaOriginal)
 		apiRouter.Get("/media/{id}/stream", srv.handleMediaStream)
 		apiRouter.Get("/media/{id}/exif", srv.handleMediaExif)
+		apiRouter.Get("/media/{id}/similar", srv.handleFindSimilarMedia)
 		apiRouter.Post("/media/{id}/favorite", srv.handleToggleMediaFavorite)
 		apiRouter.Put("/media/{id}/progress", srv.handleUpdateMediaProgress)
+
+		apiRouter.Get("/ai/status", srv.handleGetAIStatus)
+		apiRouter.Post("/ai/index/control", srv.handleControlAIIndex)
+		apiRouter.Get("/ai/search", srv.handleAISemanticSearch)
 
 		apiRouter.Get("/favorites/media", srv.handleListFavoriteMedia)
 		apiRouter.Post("/favorites/media/batch", srv.handleBatchMediaFavorite)
