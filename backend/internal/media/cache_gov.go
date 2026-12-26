@@ -16,13 +16,15 @@ import (
 	"golang.org/x/image/webp"
 )
 
-// CacheUsageStats 汇总衍生缓存卷下 L1 缩略图与 L2 阅读高清预览图的占用指标
+// CacheUsageStats 汇总衍生缓存卷下 L1 缩略图、L2 阅读高清预览图与兼容 MP4 视频缓存的占用指标
 type CacheUsageStats struct {
 	CacheRoot    string `json:"cacheRoot"`
 	ThumbFiles   int    `json:"thumbFiles"`
 	ThumbBytes   int64  `json:"thumbBytes"`
 	PreviewFiles int    `json:"previewFiles"`
 	PreviewBytes int64  `json:"previewBytes"`
+	VideoFiles   int    `json:"videoFiles"`
+	VideoBytes   int64  `json:"videoBytes"`
 	TotalFiles   int    `json:"totalFiles"`
 	TotalBytes   int64  `json:"totalBytes"`
 }
@@ -123,7 +125,7 @@ func (p *Processor) ComputeDHashFromCachedThumb(thumbRelPath string) (int64, err
 	return ComputeImageDHash(img), nil
 }
 
-// InspectCacheUsage 统计衍生缓存卷下 thumbs 与 previews 的文件数量及磁盘体积
+// InspectCacheUsage 统计衍生缓存卷下 thumbs、previews 与 videos 的文件数量及磁盘体积
 func (p *Processor) InspectCacheUsage() CacheUsageStats {
 	stats := CacheUsageStats{
 		CacheRoot: p.cacheRoot,
@@ -134,8 +136,9 @@ func (p *Processor) InspectCacheUsage() CacheUsageStats {
 
 	stats.ThumbFiles, stats.ThumbBytes = walkBucketStats(filepath.Join(p.cacheRoot, "thumbs"))
 	stats.PreviewFiles, stats.PreviewBytes = walkBucketStats(filepath.Join(p.cacheRoot, "previews"))
-	stats.TotalFiles = stats.ThumbFiles + stats.PreviewFiles
-	stats.TotalBytes = stats.ThumbBytes + stats.PreviewBytes
+	stats.VideoFiles, stats.VideoBytes = walkBucketStats(filepath.Join(p.cacheRoot, "videos"))
+	stats.TotalFiles = stats.ThumbFiles + stats.PreviewFiles + stats.VideoFiles
+	stats.TotalBytes = stats.ThumbBytes + stats.PreviewBytes + stats.VideoBytes
 	return stats
 }
 
@@ -164,16 +167,25 @@ type cachedFileMeta struct {
 
 // PrunePreviewCacheLRU 将 L2 阅读高清预览图缓存按修改时间从旧到新淘汰至不超过 maxKeepBytes（传 0 则清空全部 L2 预览缓存，保留 L1 缩略图）
 func (p *Processor) PrunePreviewCacheLRU(maxKeepBytes int64) CacheCleanupResult {
+	return p.pruneBucketLRU("previews", maxKeepBytes)
+}
+
+// PruneVideoCacheLRU 将兼容重封装/转码 MP4 视频缓存按访问/修改时间从旧到新淘汰至不超过 maxKeepBytes（传 0 则清空全部兼容视频缓存）
+func (p *Processor) PruneVideoCacheLRU(maxKeepBytes int64) CacheCleanupResult {
+	return p.pruneBucketLRU("videos", maxKeepBytes)
+}
+
+func (p *Processor) pruneBucketLRU(bucket string, maxKeepBytes int64) CacheCleanupResult {
 	if maxKeepBytes < 0 {
 		maxKeepBytes = 0
 	}
-	previewsDir := filepath.Join(p.cacheRoot, "previews")
+	targetDir := filepath.Join(p.cacheRoot, bucket)
 	prefix := p.cacheRoot + string(filepath.Separator)
 
 	var entries []cachedFileMeta
 	var currentBytes int64
 
-	_ = filepath.WalkDir(previewsDir, func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -224,19 +236,21 @@ func (p *Processor) PrunePreviewCacheLRU(maxKeepBytes int64) CacheCleanupResult 
 
 // CleanOrphanCacheFiles 对比数据库中现存的全部媒体相对路径，精确清扫因源套图删除/重命名遗留的孤儿衍生缓存
 func (p *Processor) CleanOrphanCacheFiles(validMediaRelPaths []string) CacheCleanupResult {
-	validBasenames := make(map[string]struct{}, len(validMediaRelPaths)*2)
+	validBasenames := make(map[string]struct{}, len(validMediaRelPaths)*4)
 	for _, rel := range validMediaRelPaths {
 		for _, ext := range []string{"webp", "png"} {
 			tRel := CacheShardRelPath("thumbs", rel, ext)
 			validBasenames[filepath.Base(tRel)] = struct{}{}
 		}
+		validBasenames[filepath.Base(CompatVideoCacheRelPath(rel, CompatModeAuto))] = struct{}{}
+		validBasenames[filepath.Base(CompatVideoCacheRelPath(rel, CompatModeH264))] = struct{}{}
 	}
 
 	prefix := p.cacheRoot + string(filepath.Separator)
 	var deleted int
 	var freed int64
 
-	for _, bucket := range []string{"thumbs", "previews"} {
+	for _, bucket := range []string{"thumbs", "previews", "videos"} {
 		dir := filepath.Join(p.cacheRoot, bucket)
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {

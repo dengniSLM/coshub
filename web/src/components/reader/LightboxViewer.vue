@@ -33,6 +33,7 @@ import {
   fetchSimilarMedia,
   patchAlbum,
   patchCoser,
+  prepareMediaStream,
   toggleMediaFavorite,
   updateMediaProgress,
   type AdjacentAlbumSummary,
@@ -129,15 +130,22 @@ const showPlaylistPicker = ref(false)
 const toastMessage = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 
-// 视频播放回退转码、时间轴精准寻址、AB 循环、选集与倍速手势状态
+// 视频播放三级自愈兼容引擎（direct -> compat 无损重封装/核显硬编 -> h264 强制重编）、AB 循环、选集与倍速手势状态
+type VideoStreamTier = 'direct' | 'compat' | 'h264'
 const PLAYBACK_RATE_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const
-const forceTranscode = ref(false)
+const forceStreamTier = ref<VideoStreamTier | null>(null)
+const compatReady = ref(true)
+const compatStrategy = ref<string>('remux')
+const compatProgressPct = ref(0)
+const compatErrorMsg = ref('')
+let compatPollTimer: ReturnType<typeof setTimeout> | null = null
+let compatReqSeq = 0
+let pendingResumeSec: number | null = null
+
 const autoPlayNextVideo = ref(true)
 const playbackRate = ref(1)
 const videoEl = ref<HTMLVideoElement | null>(null)
-const transcodeStartOffset = ref(0)
 const videoRelativeTime = ref(0)
-const scrubbingSec = ref<number | null>(null)
 const showEpisodeDrawer = ref(false)
 const abLoopA = ref<number | null>(null)
 const abLoopB = ref<number | null>(null)
@@ -351,10 +359,31 @@ const pullDownScale = computed(() => {
   return Math.max(0.82, 1 - pullDownY.value / 1100)
 })
 
-const isTranscodingStream = computed(() => {
+const activeStreamTier = computed<VideoStreamTier>(() => {
   const item = currentItem.value
-  if (!item || item.mediaType !== 'video') return false
-  return Boolean(item.needsTranscode || forceTranscode.value)
+  if (!item || item.mediaType !== 'video') return 'direct'
+  if (forceStreamTier.value !== null) return forceStreamTier.value
+  return item.needsTranscode ? 'compat' : 'direct'
+})
+
+const isTranscodingStream = computed(() => activeStreamTier.value !== 'direct')
+
+const streamTierBadgeLabel = computed(() => {
+  if (activeStreamTier.value === 'direct') return '原码直出'
+  if (activeStreamTier.value === 'h264') return 'H.264 转码'
+  if (compatStrategy.value === 'remux') return '无损重封装'
+  if (compatStrategy.value === 'vaapi_transcode') return '核显转码'
+  return '兼容流'
+})
+
+const compatPreparingLabel = computed(() => {
+  if (compatStrategy.value === 'remux') {
+    return '正在无损重封装音视频轨道'
+  }
+  if (compatStrategy.value === 'vaapi_transcode') {
+    return '正在通过 Intel 核显硬件转码兼容流'
+  }
+  return '正在构建跨平台兼容 MP4 视频流'
 })
 
 const knownVideoDuration = computed(() => {
@@ -363,18 +392,12 @@ const knownVideoDuration = computed(() => {
   return Math.max(0, item.durationSec || 0)
 })
 
-const effectiveVideoTime = computed(() =>
-  Math.max(0, transcodeStartOffset.value + videoRelativeTime.value),
-)
-
-const displayTimelineSec = computed(() =>
-  scrubbingSec.value !== null ? scrubbingSec.value : effectiveVideoTime.value,
-)
+const effectiveVideoTime = computed(() => Math.max(0, videoRelativeTime.value))
 
 const currentVideoSrc = computed(() => {
   const item = currentItem.value
   if (!item || item.mediaType !== 'video') return ''
-  return mediaStreamUrl(item.id, isTranscodingStream.value, transcodeStartOffset.value)
+  return mediaStreamUrl(item.id, activeStreamTier.value)
 })
 
 const videoEpisodes = computed(() =>
@@ -486,24 +509,72 @@ watch([currentItem, similarCrossAlbumOnly], () => {
   }
 })
 
+function clearCompatPollTimer() {
+  if (compatPollTimer) {
+    clearTimeout(compatPollTimer)
+    compatPollTimer = null
+  }
+}
+
+async function ensureCurrentVideoPrepared(isFallback = false) {
+  clearCompatPollTimer()
+  compatErrorMsg.value = ''
+
+  const item = currentItem.value
+  const tier = activeStreamTier.value
+  if (!item || item.mediaType !== 'video' || tier === 'direct') {
+    compatReady.value = true
+    compatProgressPct.value = 100
+    return
+  }
+
+  compatReady.value = false
+  compatProgressPct.value = Math.max(2, compatProgressPct.value)
+  const seq = ++compatReqSeq
+  const mode: 'compat' | 'h264' = tier === 'h264' ? 'h264' : 'compat'
+
+  const pollOnce = async (firstCall: boolean) => {
+    try {
+      const res = await prepareMediaStream(item.id, mode, firstCall && isFallback)
+      if (seq !== compatReqSeq) return
+      if (res.strategy && res.strategy !== 'cached') {
+        compatStrategy.value = res.strategy
+      }
+      if (res.status === 'ready') {
+        if (firstCall && isFallback) {
+          item.needsTranscode = true
+        }
+        compatProgressPct.value = 100
+        compatReady.value = true
+        return
+      }
+      if (res.status === 'failed') {
+        compatErrorMsg.value = res.error || '构建兼容视频流失败'
+        return
+      }
+      compatProgressPct.value = Math.max(3, Math.min(98, res.progressPct || 5))
+      compatPollTimer = setTimeout(() => {
+        void pollOnce(false)
+      }, 450)
+    } catch (err) {
+      if (seq !== compatReqSeq) return
+      compatErrorMsg.value = err instanceof Error ? err.message : '准备兼容视频流失败'
+    }
+  }
+
+  await pollOnce(true)
+}
+
 function prepareVideoSessionForCurrent() {
   videoRelativeTime.value = 0
-  scrubbingSec.value = null
   abLoopA.value = null
   abLoopB.value = null
+  pendingResumeSec = null
+  compatProgressPct.value = 0
+  compatStrategy.value = 'remux'
+  compatErrorMsg.value = ''
   clearVideoHoldSpeed()
-  const item = currentItem.value
-  if (
-    item &&
-    item.mediaType === 'video' &&
-    item.needsTranscode &&
-    item.lastPositionSec > 2 &&
-    (!item.durationSec || item.lastPositionSec < item.durationSec - 3)
-  ) {
-    transcodeStartOffset.value = Number(item.lastPositionSec.toFixed(2))
-  } else {
-    transcodeStartOffset.value = 0
-  }
+  void ensureCurrentVideoPrepared(false)
 }
 
 function mediaImageSrc(item: MediaItem, isActiveSlide: boolean): string {
@@ -727,7 +798,7 @@ function emitEffectivePageProgress(idx: number) {
 watch(currentIndex, (idx) => {
   resetTransform(false)
   useOriginal.value = false
-  forceTranscode.value = false
+  forceStreamTier.value = null
   lastSavedVideoSec = 0
   prepareVideoSessionForCurrent()
   if (showExifPanel.value) {
@@ -1117,17 +1188,32 @@ function onVideoLoadedMetadata() {
   const el = getActiveVideoEl()
   syncVideoPlaybackRate(el)
   if (!item || !el) return
-  if (isTranscodingStream.value) {
-    if (transcodeStartOffset.value > 2) {
-      showToast(`已从上次进度 ${formatDuration(transcodeStartOffset.value)} 继续转码播放`)
+
+  const resumeTarget =
+    pendingResumeSec !== null && pendingResumeSec > 1
+      ? pendingResumeSec
+      : item.lastPositionSec > 2
+        ? item.lastPositionSec
+        : 0
+  const isSwitchResume = pendingResumeSec !== null
+  pendingResumeSec = null
+
+  if (resumeTarget > 1 && (!el.duration || resumeTarget < el.duration - 2.5)) {
+    try {
+      el.currentTime = resumeTarget
+      videoRelativeTime.value = resumeTarget
+      if (!isSwitchResume) {
+        showToast(`已从上次进度 ${formatDuration(resumeTarget)} 继续播放`)
+      }
+    } catch {
+      // ignore initial seek error
     }
-    return
   }
-  if (item.lastPositionSec > 2 && (!el.duration || item.lastPositionSec < el.duration - 3)) {
-    el.currentTime = item.lastPositionSec
-    videoRelativeTime.value = item.lastPositionSec
-    showToast(`已从上次进度 ${formatDuration(item.lastPositionSec)} 继续播放`)
-  }
+  el.play()
+    .then(() => {
+      syncVideoPlaybackRate(el)
+    })
+    .catch(() => {})
 }
 
 function onVideoRateChange() {
@@ -1165,20 +1251,10 @@ function seekVideoTo(targetAbsSec: number) {
   const item = currentItem.value
   if (!item || item.mediaType !== 'video') return
   const el = getActiveVideoEl()
-  const maxDur = knownVideoDuration.value || el?.duration || 0
+  const maxDur = el?.duration || knownVideoDuration.value || 0
   let clamped = Math.max(0, targetAbsSec)
   if (maxDur > 1) {
     clamped = Math.min(maxDur - 0.4, clamped)
-  }
-
-  if (isTranscodingStream.value) {
-    videoRelativeTime.value = 0
-    scrubbingSec.value = null
-    transcodeStartOffset.value = Number(clamped.toFixed(2))
-    item.lastPositionSec = clamped
-    lastSavedVideoSec = clamped
-    updateMediaProgress(item.id, clamped).catch(() => {})
-    return
   }
 
   if (el) {
@@ -1192,24 +1268,27 @@ function seekVideoBy(deltaSec: number) {
   seekVideoTo(effectiveVideoTime.value + deltaSec)
 }
 
-function onTranscodeTimelineInput(val: number) {
-  scrubbingSec.value = val
-}
-
-function onTranscodeTimelineCommit(val: number) {
-  scrubbingSec.value = null
-  seekVideoTo(val)
-}
-
 function toggleManualTranscode() {
+  const curTier = activeStreamTier.value
   const resumeAt = effectiveVideoTime.value
-  forceTranscode.value = !forceTranscode.value
-  videoRelativeTime.value = 0
-  if (forceTranscode.value && resumeAt > 1) {
-    transcodeStartOffset.value = Number(resumeAt.toFixed(2))
-  } else {
-    transcodeStartOffset.value = 0
+  if (resumeAt > 1) {
+    pendingResumeSec = Number(resumeAt.toFixed(2))
   }
+
+  if (curTier === 'direct') {
+    forceStreamTier.value = 'compat'
+    showToast('已切换至兼容视频流（无损重封装 / 核显硬件加速）')
+  } else if (curTier === 'compat') {
+    forceStreamTier.value = 'h264'
+    showToast('已切换至强制 H.264 兼容转码流')
+  } else {
+    forceStreamTier.value = currentItem.value?.needsTranscode ? 'compat' : 'direct'
+    showToast(
+      forceStreamTier.value === 'direct' ? '已切换回原码直出' : '已切换回默认兼容视频流',
+    )
+  }
+  videoRelativeTime.value = 0
+  void ensureCurrentVideoPrepared(false)
 }
 
 function cycleAbLoop() {
@@ -1425,7 +1504,7 @@ function onVideoTimeUpdate() {
   const el = getActiveVideoEl()
   if (!item || !el) return
   videoRelativeTime.value = el.currentTime
-  const absSec = transcodeStartOffset.value + el.currentTime
+  const absSec = el.currentTime
 
   if (abLoopA.value !== null && abLoopB.value !== null && absSec >= abLoopB.value) {
     seekVideoTo(abLoopA.value)
@@ -1443,7 +1522,7 @@ function flushCurrentVideoProgress() {
   const item = currentItem.value
   const el = getActiveVideoEl()
   if (!item || item.mediaType !== 'video' || !el) return
-  const absSec = transcodeStartOffset.value + el.currentTime
+  const absSec = el.currentTime
   if (absSec > 1) {
     item.lastPositionSec = absSec
     updateMediaProgress(item.id, absSec).catch(() => {})
@@ -1451,17 +1530,25 @@ function flushCurrentVideoProgress() {
 }
 
 function handleVideoError() {
-  if (!forceTranscode.value) {
-    const item = currentItem.value
-    if (
-      item &&
-      item.lastPositionSec > 2 &&
-      (!item.durationSec || item.lastPositionSec < item.durationSec - 3)
-    ) {
-      transcodeStartOffset.value = Number(item.lastPositionSec.toFixed(2))
-    }
-    forceTranscode.value = true
+  const item = currentItem.value
+  if (!item || item.mediaType !== 'video') return
+
+  const resumeAt = effectiveVideoTime.value || item.lastPositionSec || 0
+  if (resumeAt > 1 && (!item.durationSec || resumeAt < item.durationSec - 2.5)) {
+    pendingResumeSec = Number(resumeAt.toFixed(2))
   }
+
+  if (activeStreamTier.value === 'direct') {
+    forceStreamTier.value = 'compat'
+    void ensureCurrentVideoPrepared(true)
+    return
+  }
+  if (activeStreamTier.value === 'compat') {
+    forceStreamTier.value = 'h264'
+    void ensureCurrentVideoPrepared(true)
+    return
+  }
+  compatErrorMsg.value = '当前视频编码无法在此浏览器解码，建议下载原文件使用本地播放器观看'
 }
 
 function handleVideoEnded() {
@@ -1598,6 +1685,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearCompatPollTimer()
   clearVideoHoldSpeed()
   clearVideoSingleTapTimer()
   if (trackAnimTimer) clearTimeout(trackAnimTimer)
@@ -1903,10 +1991,10 @@ onBeforeUnmount(() => {
                 ? 'border-emerald-400 bg-emerald-400/20 text-emerald-300'
                 : 'border-white/15 bg-white/5 text-zinc-300 hover:bg-white/15'
             "
-            title="兼容转码模式"
+            title="点击切换播放源档位（原码直出 / 无损重封装兼容流 / 强制 H.264 转码）"
             @click="toggleManualTranscode"
           >
-            {{ isTranscodingStream ? 'FFmpeg 转码' : '原码直出' }}
+            {{ streamTierBadgeLabel }}
           </button>
         </template>
 
@@ -2121,82 +2209,100 @@ onBeforeUnmount(() => {
                 class="no-ios-callout relative flex w-full items-center justify-center"
                 @contextmenu.prevent
               >
-                <video
-                  :ref="(el) => bindActiveVideoEl(el, slide.offset === 0)"
-                  :key="`${slide.item.id}-${isTranscodingStream}-${transcodeStartOffset}`"
-                  :src="currentVideoSrc"
-                  :poster="mediaThumbUrl(slide.item.id)"
-                  controls
-                  autoplay
-                  playsinline
-                  webkit-playsinline
-                  class="no-ios-callout max-h-[66vh] w-full rounded-xl bg-black shadow-2xl"
-                  @contextmenu.prevent
-                  @loadedmetadata="onVideoLoadedMetadata"
-                  @loadeddata="syncVideoPlaybackRate()"
-                  @canplay="syncVideoPlaybackRate()"
-                  @play="syncVideoPlaybackRate()"
-                  @playing="syncVideoPlaybackRate()"
-                  @seeked="syncVideoPlaybackRate()"
-                  @ratechange="onVideoRateChange"
-                  @timeupdate="onVideoTimeUpdate"
-                  @pause="flushCurrentVideoProgress"
-                  @error="handleVideoError"
-                  @ended="handleVideoEnded"
-                />
-
-                <!-- 触屏端上半屏透明手势触控层（留出底部 56px 原生控制栏直通，阻断 iOS Safari 长按放大镜） -->
+                <!-- 兼容视频流构建进度海报遮罩（无损重封装 ~2s 或 Intel 核显硬件转码实时百分比，彻底避免 iOS Safari 连接超时） -->
                 <div
-                  class="touch-video-gesture-layer no-ios-callout absolute inset-x-0 bottom-14 top-0 z-10 touch-none"
-                  @contextmenu.prevent
-                  @touchstart="onVideoOverlayTouchStart"
-                  @touchmove="onVideoOverlayTouchMove"
-                  @touchend="onVideoOverlayTouchEnd"
-                  @touchcancel="onVideoOverlayTouchCancel"
-                />
-              </div>
+                  v-if="!compatReady || compatErrorMsg"
+                  class="relative flex max-h-[66vh] min-h-[15rem] w-full items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-2xl"
+                >
+                  <img
+                    :src="mediaThumbUrl(slide.item.id)"
+                    :alt="slide.item.fileName"
+                    draggable="false"
+                    class="max-h-[66vh] w-full object-contain opacity-35 blur-[2px]"
+                  />
 
-              <!-- FFmpeg 转码流专属可拖拽精准时间轴（解决实时 fMP4 转码流原生进度条无法拖拽与无总时长痛点） -->
-              <div
-                v-if="isTranscodingStream && knownVideoDuration > 0"
-                class="mt-2 flex w-full items-center gap-2.5 rounded-xl border border-emerald-500/25 bg-zinc-950/90 px-3 py-2 text-xs backdrop-blur-md"
-                @mousedown.stop
-                @touchstart.stop
-                @touchmove.stop
-                @touchend.stop
-              >
-                <span class="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                  转码寻址
-                </span>
-                <button
-                  type="button"
-                  class="shrink-0 rounded-lg bg-white/10 px-2 py-0.5 font-mono text-[11px] text-zinc-200 hover:bg-white/20"
-                  @click="seekVideoBy(-10)"
-                >
-                  -10s
-                </button>
-                <span class="shrink-0 font-mono text-[11px] text-white">
-                  {{ formatDuration(displayTimelineSec) }}
-                </span>
-                <input
-                  type="range"
-                  :min="0"
-                  :max="Math.max(1, Math.floor(knownVideoDuration))"
-                  :value="Math.floor(displayTimelineSec)"
-                  class="h-5 flex-1 cursor-pointer accent-emerald-400"
-                  @input="onTranscodeTimelineInput(Number(($event.target as HTMLInputElement).value))"
-                  @change="onTranscodeTimelineCommit(Number(($event.target as HTMLInputElement).value))"
-                />
-                <span class="shrink-0 font-mono text-[11px] text-zinc-400">
-                  {{ formatDuration(knownVideoDuration) }}
-                </span>
-                <button
-                  type="button"
-                  class="shrink-0 rounded-lg bg-white/10 px-2 py-0.5 font-mono text-[11px] text-zinc-200 hover:bg-white/20"
-                  @click="seekVideoBy(10)"
-                >
-                  +10s
-                </button>
+                  <div
+                    class="absolute inset-0 flex flex-col items-center justify-center bg-black/55 px-6 text-center backdrop-blur-sm"
+                  >
+                    <template v-if="compatErrorMsg">
+                      <p class="max-w-md text-xs font-medium text-rose-300">
+                        {{ compatErrorMsg }}
+                      </p>
+                      <div class="mt-3 flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          class="rounded-xl bg-white/15 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-white/25"
+                          @click.stop="ensureCurrentVideoPrepared(false)"
+                        >
+                          重试构建
+                        </button>
+                        <a
+                          :href="mediaOriginalUrl(slide.item.id, true)"
+                          download
+                          class="rounded-xl bg-accent px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
+                          @click.stop
+                        >
+                          下载原视频
+                        </a>
+                      </div>
+                    </template>
+
+                    <template v-else>
+                      <RefreshCw class="h-7 w-7 animate-spin text-emerald-400" />
+                      <div class="mt-3 text-xs font-semibold text-white sm:text-sm">
+                        {{ compatPreparingLabel }}
+                      </div>
+                      <div class="mt-1 text-[11px] text-zinc-400">
+                        完成后即支持原生拖拽进度条与任意倍速播放，二次打开零等待秒播
+                      </div>
+                      <div class="mt-3.5 h-1.5 w-56 max-w-full overflow-hidden rounded-full bg-white/15">
+                        <div
+                          class="h-full rounded-full bg-emerald-400 transition-all duration-300"
+                          :style="{ width: `${Math.max(6, compatProgressPct)}%` }"
+                        />
+                      </div>
+                      <div class="mt-1.5 font-mono text-[11px] text-emerald-300">
+                        {{ compatProgressPct }}%
+                      </div>
+                    </template>
+                  </div>
+                </div>
+
+                <template v-else>
+                  <video
+                    :ref="(el) => bindActiveVideoEl(el, slide.offset === 0)"
+                    :key="`${slide.item.id}-${activeStreamTier}`"
+                    :src="currentVideoSrc"
+                    :poster="mediaThumbUrl(slide.item.id)"
+                    controls
+                    autoplay
+                    playsinline
+                    webkit-playsinline
+                    class="no-ios-callout max-h-[66vh] w-full rounded-xl bg-black shadow-2xl"
+                    @contextmenu.prevent
+                    @loadedmetadata="onVideoLoadedMetadata"
+                    @loadeddata="syncVideoPlaybackRate()"
+                    @canplay="syncVideoPlaybackRate()"
+                    @play="syncVideoPlaybackRate()"
+                    @playing="syncVideoPlaybackRate()"
+                    @seeked="syncVideoPlaybackRate()"
+                    @ratechange="onVideoRateChange"
+                    @timeupdate="onVideoTimeUpdate"
+                    @pause="flushCurrentVideoProgress"
+                    @error="handleVideoError"
+                    @ended="handleVideoEnded"
+                  />
+
+                  <!-- 触屏端上半屏透明手势触控层（留出底部 56px 原生控制栏直通，阻断 iOS Safari 长按放大镜） -->
+                  <div
+                    class="touch-video-gesture-layer no-ios-callout absolute inset-x-0 bottom-14 top-0 z-10 touch-none"
+                    @contextmenu.prevent
+                    @touchstart="onVideoOverlayTouchStart"
+                    @touchmove="onVideoOverlayTouchMove"
+                    @touchend="onVideoOverlayTouchEnd"
+                    @touchcancel="onVideoOverlayTouchCancel"
+                  />
+                </template>
               </div>
 
               <!-- 同套 / 当前播放队列多视频选集抽屉 -->
@@ -2287,7 +2393,7 @@ onBeforeUnmount(() => {
                   "
                   @click="toggleManualTranscode"
                 >
-                  {{ isTranscodingStream ? 'FFmpeg 转码' : '原码直出' }}
+                  {{ streamTierBadgeLabel }}
                 </button>
               </div>
 

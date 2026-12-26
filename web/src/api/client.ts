@@ -373,8 +373,17 @@ export interface CacheUsageStats {
   thumbBytes: number
   previewFiles: number
   previewBytes: number
+  videoFiles: number
+  videoBytes: number
   totalFiles: number
   totalBytes: number
+}
+
+export interface CompatVideoStatus {
+  status: 'ready' | 'processing' | 'failed'
+  strategy: 'cached' | 'remux' | 'vaapi_transcode' | 'cpu_transcode' | string
+  progressPct: number
+  error?: string
 }
 
 export interface CacheCleanupResult {
@@ -926,13 +935,26 @@ export function fetchCacheUsage(): Promise<CacheUsageStats> {
 }
 
 export function pruneCache(body: {
-  mode: 'orphans' | 'previews_lru'
+  mode: 'orphans' | 'previews_lru' | 'videos_lru'
   maxKeepBytes?: number
 }): Promise<CacheCleanupResult> {
   return requestJSON<CacheCleanupResult>('/api/v1/library/cache/prune', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+  })
+}
+
+export function prepareMediaStream(
+  mediaId: number,
+  mode: 'compat' | 'h264' = 'compat',
+  fallback = false,
+): Promise<CompatVideoStatus> {
+  const sp = new URLSearchParams()
+  sp.set('mode', mode)
+  if (fallback) sp.set('fallback', '1')
+  return requestJSON<CompatVideoStatus>(`/api/v1/media/${mediaId}/stream/prepare?${sp.toString()}`, {
+    method: 'POST',
   })
 }
 

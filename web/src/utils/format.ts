@@ -38,12 +38,15 @@ export function mediaOriginalUrl(mediaId: number, download = false): string {
     : `/api/v1/media/${mediaId}/original`
 }
 
-export function mediaStreamUrl(mediaId: number, transcode = false, startSec = 0): string {
-  if (!transcode) {
+export function mediaStreamUrl(
+  mediaId: number,
+  tier: 'direct' | 'compat' | 'h264' | boolean = 'direct',
+): string {
+  if (!tier || tier === 'direct') {
     return `/api/v1/media/${mediaId}/stream`
   }
-  if (startSec > 0.2) {
-    return `/api/v1/media/${mediaId}/stream?transcode=1&start=${startSec.toFixed(2)}`
+  if (tier === 'h264') {
+    return `/api/v1/media/${mediaId}/stream?transcode=h264`
   }
   return `/api/v1/media/${mediaId}/stream?transcode=1`
 }
