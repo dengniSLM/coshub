@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -11,9 +11,11 @@ import {
   HardDrive,
   Activity,
   Search,
+  Shield,
 } from '@lucide/vue'
-import { fetchHealth, type HealthStatus } from '@/api/client'
+import { fetchAuthStatus, fetchHealth, type HealthStatus } from '@/api/client'
 import CommandPalette from '@/components/CommandPalette.vue'
+import PrivacyShieldOverlay from '@/components/PrivacyShieldOverlay.vue'
 import { smartBack, useUiSyncStore } from '@/stores/uiSync'
 
 const route = useRoute()
@@ -22,6 +24,7 @@ const uiSyncStore = useUiSyncStore()
 
 const health = ref<HealthStatus | null>(null)
 const healthError = ref(false)
+const authEpoch = ref(0)
 
 const KEEP_ALIVE_VIEWS = [
   'ExploreView',
@@ -46,6 +49,10 @@ const isDetailRoute = computed(
   () => route.name === 'album-detail' || route.name === 'coser-detail',
 )
 
+const isPrivacyMasked = computed(
+  () => uiSyncStore.pinLocked || uiSyncStore.bossShieldActive,
+)
+
 function isNavActive(item: (typeof navItems)[number]): boolean {
   if (item.exact) return route.path === item.to
   return route.path === item.matchPrefix || route.path.startsWith(`${item.matchPrefix}/`)
@@ -66,12 +73,31 @@ function handleBottomTabClick(item: (typeof navItems)[number]) {
   }
 }
 
+function handlePinLockedEvent() {
+  uiSyncStore.setPinStatus(true, false)
+}
+
+function handlePinUnlocked() {
+  // 解锁成功后递增 authEpoch，使当前视图干净重新挂载拉取数据
+  authEpoch.value++
+}
+
 onMounted(async () => {
+  window.addEventListener('coshub:pin-locked', handlePinLockedEvent)
   try {
-    health.value = await fetchHealth()
+    const [h, auth] = await Promise.all([
+      fetchHealth(),
+      fetchAuthStatus().catch(() => ({ pinEnabled: false, unlocked: true })),
+    ])
+    health.value = h
+    uiSyncStore.setPinStatus(auth.pinEnabled, auth.unlocked)
   } catch {
     healthError.value = true
   }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('coshub:pin-locked', handlePinLockedEvent)
 })
 </script>
 
@@ -80,6 +106,7 @@ onMounted(async () => {
     <!-- 桌面端左侧常驻导航栏 -->
     <aside
       class="hidden md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:border-r md:border-canvas-border md:bg-canvas-elevated"
+      :class="{ 'pointer-events-none select-none blur-2xl': isPrivacyMasked }"
     >
       <div class="flex h-16 items-center gap-3 border-b border-canvas-border px-6">
         <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-accent font-bold text-white">
@@ -125,8 +152,23 @@ onMounted(async () => {
         </RouterLink>
       </nav>
 
-      <div class="border-t border-canvas-border p-4 text-xs text-zinc-500">
-        <div class="flex items-center gap-2">
+      <div class="space-y-2.5 border-t border-canvas-border p-3.5 text-xs text-zinc-500">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between rounded-xl border border-canvas-border bg-canvas-card px-3 py-2 text-xs text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100"
+          title="瞬间呼出老板键毛玻璃隐私护盾（快捷键 ` 或双击 Esc）"
+          @click="uiSyncStore.activateBossShield()"
+        >
+          <span class="inline-flex items-center gap-2">
+            <Shield class="h-3.5 w-3.5 text-emerald-400" />
+            <span>隐私护盾</span>
+          </span>
+          <kbd class="rounded border border-zinc-700 bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+            `
+          </kbd>
+        </button>
+
+        <div class="flex items-center gap-2 px-1">
           <Activity
             class="h-3.5 w-3.5"
             :class="health ? 'text-emerald-400' : healthError ? 'text-rose-400' : 'text-zinc-500'"
@@ -141,6 +183,7 @@ onMounted(async () => {
     <!-- 移动端顶部常驻栏（适配刘海/灵动岛安全区；二级详情页自动变为随时可点的返回导航栏） -->
     <header
       class="pt-safe-header sticky top-0 z-30 border-b border-canvas-border bg-canvas/90 px-3 pb-2.5 backdrop-blur-md md:hidden"
+      :class="{ 'pointer-events-none select-none blur-2xl': isPrivacyMasked }"
     >
       <!-- 二级详情页形态：左侧大热区返回 + 中部动态作品/Coser标题（点标题回顶） + 右侧回探索首页 -->
       <div v-if="isDetailRoute" class="flex min-h-[2.25rem] items-center justify-between gap-2">
@@ -177,6 +220,15 @@ onMounted(async () => {
           <button
             type="button"
             class="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-canvas-border bg-canvas-card text-zinc-300 transition hover:text-white active:scale-95"
+            title="隐私护盾"
+            @click="uiSyncStore.activateBossShield()"
+          >
+            <Shield class="h-4 w-4 text-emerald-400" />
+          </button>
+
+          <button
+            type="button"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-canvas-border bg-canvas-card text-zinc-300 transition hover:text-white active:scale-95"
             title="全局快搜"
             @click="uiSyncStore.openCommandPalette()"
           >
@@ -193,7 +245,7 @@ onMounted(async () => {
         </div>
       </div>
 
-      <!-- 一级主视图形态：品牌标识 + 快搜按钮 + 后端在线状态 -->
+      <!-- 一级主视图形态：品牌标识 + 快搜按钮 + 隐私护盾 + 后端在线状态 -->
       <div v-else class="flex min-h-[2.25rem] items-center justify-between px-1">
         <div class="flex items-center gap-2.5">
           <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-sm font-bold text-white">
@@ -201,7 +253,15 @@ onMounted(async () => {
           </div>
           <span class="text-sm font-semibold text-white">CosHub</span>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-full border border-canvas-border bg-canvas-card text-emerald-400 active:scale-95"
+            title="隐私护盾"
+            @click="uiSyncStore.activateBossShield()"
+          >
+            <Shield class="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             class="inline-flex items-center gap-1.5 rounded-full border border-canvas-border bg-canvas-card px-2.5 py-1 text-[11px] text-zinc-300 active:scale-95"
@@ -223,22 +283,26 @@ onMounted(async () => {
       </div>
     </header>
 
-    <!-- 主视图区域：对列表类视图启用 KeepAlive 缓存，实现返回瞬间原位停留 -->
+    <!-- 主视图区域：未解锁 PIN 前暂不挂载业务视图避免无效 401 请求，解锁后自动挂载 -->
     <main
       class="min-w-0 flex-1 md:pb-0"
-      :class="isDetailRoute ? 'main-pb-detail' : 'main-pb-with-tab'"
+      :class="[
+        isDetailRoute ? 'main-pb-detail' : 'main-pb-with-tab',
+        isPrivacyMasked ? 'pointer-events-none select-none blur-2xl' : '',
+      ]"
     >
-      <RouterView v-slot="{ Component, route: viewRoute }">
+      <RouterView v-if="!uiSyncStore.pinLocked" v-slot="{ Component, route: viewRoute }">
         <KeepAlive :include="KEEP_ALIVE_VIEWS" :max="10">
-          <component :is="Component" :key="viewRoute.path" />
+          <component :is="Component" :key="`${authEpoch}:${viewRoute.path}`" />
         </KeepAlive>
       </RouterView>
     </main>
 
-    <!-- 移动端底部毛玻璃一级 Tab 栏（进入图集/Coser详情页时自动隐藏，避免与 iPhone 底部导航条叠加冲突） -->
+    <!-- 移动端底部毛玻璃一级 Tab 栏 -->
     <nav
       v-if="!isDetailRoute"
       class="pb-safe-nav fixed inset-x-0 bottom-0 z-30 border-t border-canvas-border bg-canvas-elevated/92 backdrop-blur-lg md:hidden"
+      :class="{ 'pointer-events-none select-none blur-2xl': isPrivacyMasked }"
     >
       <div class="grid grid-cols-6">
         <RouterLink
@@ -257,5 +321,8 @@ onMounted(async () => {
 
     <!-- 全局 Cmd/Ctrl + K 快搜与快捷动作面板 -->
     <CommandPalette />
+
+    <!-- 全局老板键毛玻璃隐私护盾 & 4 位数字访客 PIN 门禁 -->
+    <PrivacyShieldOverlay @unlocked="handlePinUnlocked" />
   </div>
 </template>

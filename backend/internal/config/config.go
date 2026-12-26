@@ -7,7 +7,7 @@ import (
 )
 
 // DefaultVersion 为应用默认语义版本号（可通过编译期 -ldflags -X 或环境变量 APP_VERSION 覆盖）
-var DefaultVersion = "0.3.3"
+var DefaultVersion = "0.4.0"
 
 // Config 保存服务运行期全部配置参数
 type Config struct {

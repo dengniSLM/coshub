@@ -17,39 +17,59 @@ import {
   History,
   HardDrive,
   ShieldCheck,
+  Shield,
+  Lock,
+  Download,
+  Upload,
+  Clock,
+  RotateCcw,
   Copy,
   Sparkles,
   X,
 } from '@lucide/vue'
 import {
   backfillDHash,
+  buildMetadataExportUrl,
+  buildSnapshotDownloadUrl,
   cancelArchiveExtraction,
+  createBackupSnapshot,
   deleteArchivePassword,
+  deleteBackupSnapshot,
   deleteJunkFiles,
   enqueueArchiveExtraction,
   fetchArchiveExtractJobs,
   fetchArchivePasswords,
   fetchArchives,
+  fetchBackupSnapshots,
   fetchCacheUsage,
   fetchDuplicatesReport,
   fetchIntegrityReport,
   fetchJunkFiles,
   fetchLibraryStatus,
+  fetchSystemSettings,
+  importMetadataJSON,
+  lockVisitorPin,
   patchArchivePassword,
+  patchSystemSettings,
   pruneCache,
+  restoreBackupSnapshot,
   triggerLibraryScan,
+  updateVisitorPin,
   upsertArchivePassword,
   type ArchiveExtractionLog,
   type ArchivePackage,
   type ArchivePassword,
   type ArchiveQueueStatus,
+  type BackupFileEntry,
   type CacheUsageStats,
   type DuplicatesReportResponse,
   type IntegrityReportResponse,
   type JunkFile,
   type LibraryStatusResponse,
+  type SystemSettingsStatus,
 } from '@/api/client'
 import ArchiveTreeExplorer from '@/components/ArchiveTreeExplorer.vue'
+import { useUiSyncStore } from '@/stores/uiSync'
 import { formatBytes, mediaThumbUrl } from '@/utils/format'
 
 type GovernancePanel =
@@ -59,7 +79,10 @@ type GovernancePanel =
   | 'cache'
   | 'integrity'
   | 'duplicates'
+  | 'automation'
   | 'junks'
+
+const uiSyncStore = useUiSyncStore()
 
 const statusResp = ref<LibraryStatusResponse | null>(null)
 const archives = ref<ArchivePackage[]>([])
@@ -109,6 +132,18 @@ const dupSubTab = ref<'albums' | 'visual'>('albums')
 const backfillingDHash = ref(false)
 const backfillStopRequested = ref(false)
 const backfillProgressText = ref('')
+
+// P4-6: 定时静默增量巡检、心血元数据备份恢复与 4 位访客 PIN 门禁状态
+const systemSettings = ref<SystemSettingsStatus | null>(null)
+const backupSnapshots = ref<BackupFileEntry[]>([])
+const loadingAutomation = ref(false)
+const savingSettings = ref(false)
+const creatingSnapshot = ref(false)
+const importingBackup = ref(false)
+const restoringSnapshotName = ref('')
+const importFileInputRef = ref<HTMLInputElement | null>(null)
+const newPinInput = ref('')
+const savingPin = ref(false)
 
 // 推广垃圾文件清理状态
 const selectedJunkIds = ref<number[]>([])
@@ -189,6 +224,148 @@ async function switchPanel(panel: GovernancePanel) {
     await loadIntegrityReport()
   } else if (panel === 'duplicates' && !duplicatesReport.value && !loadingDuplicates.value) {
     await loadDuplicatesReport()
+  } else if (panel === 'automation' && !systemSettings.value && !loadingAutomation.value) {
+    await loadAutomationPanel()
+  }
+}
+
+function formatDateTime(iso?: string): string {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+async function loadAutomationPanel() {
+  loadingAutomation.value = true
+  try {
+    const [settingsRes, backupsRes] = await Promise.all([
+      fetchSystemSettings(),
+      fetchBackupSnapshots(),
+    ])
+    systemSettings.value = settingsRes
+    backupSnapshots.value = backupsRes.items
+    uiSyncStore.pinEnabled = settingsRes.pinEnabled
+  } catch (err) {
+    showError(err)
+  } finally {
+    loadingAutomation.value = false
+  }
+}
+
+async function handlePatchSystemSettings(body: {
+  autoScanIntervalMin?: number
+  autoBackupEnabled?: boolean
+  autoBackupIntervalHours?: number
+  autoBackupKeepCount?: number
+}) {
+  savingSettings.value = true
+  try {
+    const updated = await patchSystemSettings(body)
+    systemSettings.value = updated
+    const backupsRes = await fetchBackupSnapshots()
+    backupSnapshots.value = backupsRes.items
+    showBanner('系统自动化巡检与快照策略已保存生效')
+  } catch (err) {
+    showError(err)
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+async function handleCreateManualSnapshot() {
+  creatingSnapshot.value = true
+  try {
+    const entry = await createBackupSnapshot()
+    await loadAutomationPanel()
+    showBanner(`已在本地缓存备份目录创建快照：${entry.fileName}（${formatBytes(entry.sizeBytes)}）`)
+  } catch (err) {
+    showError(err)
+  } finally {
+    creatingSnapshot.value = false
+  }
+}
+
+function triggerImportFilePicker() {
+  importFileInputRef.value?.click()
+}
+
+async function handleImportFileSelected(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+
+  importingBackup.value = true
+  try {
+    const rawText = await file.text()
+    const res = await importMetadataJSON(rawText)
+    await Promise.all([loadAutomationPanel(), loadPasswords()])
+    showBanner(
+      `心血元数据幂等恢复成功：Coser ${res.cosersRestored} 个、套图 ${res.albumsRestored} 套、单媒体 ${res.mediaRestored} 项、精选画册 ${res.playlistsRestored} 个、密码 ${res.passwordsRestored} 条（已自动生成导入前安全快照）`,
+    )
+  } catch (err) {
+    showError(err)
+  } finally {
+    importingBackup.value = false
+  }
+}
+
+async function handleRestoreSnapshot(fileName: string) {
+  restoringSnapshotName.value = fileName
+  try {
+    const res = await restoreBackupSnapshot(fileName)
+    await Promise.all([loadAutomationPanel(), loadPasswords()])
+    showBanner(
+      `已从快照 ${fileName} 幂等恢复：Coser ${res.cosersRestored} 个、套图 ${res.albumsRestored} 套、单媒体 ${res.mediaRestored} 项、画册 ${res.playlistsRestored} 个`,
+    )
+  } catch (err) {
+    showError(err)
+  } finally {
+    restoringSnapshotName.value = ''
+  }
+}
+
+async function handleDeleteSnapshot(fileName: string) {
+  try {
+    await deleteBackupSnapshot(fileName)
+    backupSnapshots.value = backupSnapshots.value.filter((x) => x.fileName !== fileName)
+    showBanner(`已删除本地快照文件：${fileName}`)
+  } catch (err) {
+    showError(err)
+  }
+}
+
+async function handleSaveVisitorPin(enable: boolean) {
+  const pin = newPinInput.value.trim()
+  if (enable && !/^\d{4}$/.test(pin)) {
+    showError(new Error('请输入 4 位纯数字访客 PIN 码（例如 8095）'))
+    return
+  }
+  savingPin.value = true
+  try {
+    const res = await updateVisitorPin({ enabled: enable, pin: enable ? pin : '' })
+    systemSettings.value = res.settings
+    uiSyncStore.setPinStatus(res.settings.pinEnabled, true)
+    newPinInput.value = ''
+    showBanner(
+      enable
+        ? '已开启/更新 4 位访客 PIN 门禁（本机已自动长效授权，局域网其他访客设备访问需输入 PIN 解锁）'
+        : '已关闭访客 PIN 门禁，恢复家庭局域网免密直连',
+    )
+  } catch (err) {
+    showError(err)
+  } finally {
+    savingPin.value = false
+  }
+}
+
+async function handleLockCurrentDevice() {
+  try {
+    const res = await lockVisitorPin()
+    uiSyncStore.setPinStatus(res.pinEnabled, res.unlocked)
+  } catch (err) {
+    showError(err)
   }
 }
 
@@ -860,6 +1037,20 @@ onBeforeUnmount(() => {
       >
         <Copy class="h-4 w-4" />
         重复资源查重
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-sm font-medium transition"
+        :class="
+          activePanel === 'automation'
+            ? 'border-indigo-400 text-indigo-400'
+            : 'border-transparent text-zinc-400 hover:text-zinc-200'
+        "
+        @click="switchPanel('automation')"
+      >
+        <Shield class="h-4 w-4" />
+        巡检、备份与隐私
       </button>
 
       <button
@@ -1676,7 +1867,364 @@ onBeforeUnmount(() => {
       </template>
     </section>
 
-    <!-- 面板 7：隔离的推广垃圾文件表格与一键安全清理 -->
+    <!-- 面板 7：P4-6 定时静默巡检、心血元数据备份恢复与轻量隐私护盾 -->
+    <section v-if="activePanel === 'automation'" class="mt-4 space-y-4">
+      <div
+        v-if="loadingAutomation && !systemSettings"
+        class="rounded-2xl border border-canvas-border bg-canvas-card/50 py-12 text-center text-sm text-zinc-500"
+      >
+        正在加载自动化巡检、本地快照与隐私门禁配置...
+      </div>
+
+      <template v-else-if="systemSettings">
+        <!-- 1. 后台定时静默增量巡检 -->
+        <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 class="flex items-center gap-2 text-sm font-semibold text-white">
+                <Clock class="h-4 w-4 text-indigo-400" />
+                后台定时静默增量巡检
+              </h2>
+              <p class="mt-1 text-xs text-zinc-400">
+                仅比对目录 <code class="font-mono text-zinc-200">mtime</code> 秒级发现外部新拷入套图与归档包，自动唤醒封面缩略图预热；若解压池正在运行则自动顺延不抢占磁盘 IO。
+              </p>
+            </div>
+            <span
+              class="rounded-full px-3 py-1 text-xs font-medium"
+              :class="
+                systemSettings.autoScanIntervalMin > 0
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-zinc-800 text-zinc-400'
+              "
+            >
+              {{
+                systemSettings.autoScanIntervalMin > 0
+                  ? `已启用 · 每 ${systemSettings.autoScanIntervalMin} 分钟`
+                  : '已关闭自动巡检'
+              }}
+            </span>
+          </div>
+
+          <div class="mt-4 flex flex-wrap gap-2">
+            <button
+              v-for="opt in [
+                { label: '关闭自动巡检', min: 0 },
+                { label: '每 15 分钟', min: 15 },
+                { label: '每 30 分钟 (推荐)', min: 30 },
+                { label: '每 1 小时', min: 60 },
+                { label: '每 6 小时', min: 360 },
+                { label: '每 12 小时', min: 720 },
+              ]"
+              :key="opt.min"
+              type="button"
+              :disabled="savingSettings"
+              class="rounded-xl border px-3.5 py-2 text-xs font-medium transition disabled:opacity-50"
+              :class="
+                systemSettings.autoScanIntervalMin === opt.min
+                  ? 'border-indigo-400 bg-indigo-500/20 text-indigo-200'
+                  : 'border-canvas-border bg-canvas-elevated text-zinc-300 hover:border-zinc-600'
+              "
+              @click="handlePatchSystemSettings({ autoScanIntervalMin: opt.min })"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+
+          <div class="mt-4 flex flex-wrap gap-6 text-xs text-zinc-400">
+            <span>
+              上次自动巡检：<strong class="text-zinc-200">{{ formatDateTime(systemSettings.lastAutoScanAt) }}</strong>
+            </span>
+            <span v-if="systemSettings.autoScanIntervalMin > 0">
+              下次预计巡检：<strong class="text-indigo-300">{{ formatDateTime(systemSettings.nextAutoScanAt) }}</strong>
+            </span>
+            <span>
+              本次启动已自动巡检：<strong class="text-zinc-200">{{ systemSettings.autoScanRunCount }} 次</strong>
+            </span>
+          </div>
+        </div>
+
+        <!-- 2. 心血元数据一键 JSON 导出/导入与自动滚动快照 -->
+        <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+          <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h2 class="text-sm font-semibold text-white">心血元数据 JSON 备份恢复与定时快照</h2>
+              <p class="mt-1 text-xs text-zinc-400">
+                以相对路径为锚点完整备份并幂等合并恢复：三级收藏、精选画册、手工改名/标签/封面/分拆 Coser、解压密码本与全套阅读播放进度。快照存放于
+                <code class="rounded bg-canvas-elevated px-1.5 py-0.5 font-mono text-zinc-200">
+                  {{ systemSettings.backupDir || 'CACHE_ROOT/backups' }}
+                </code>
+                。
+              </p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <a
+                :href="buildMetadataExportUrl()"
+                class="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-accent-hover"
+              >
+                <Download class="h-3.5 w-3.5" />
+                导出下载 JSON
+              </a>
+
+              <input
+                ref="importFileInputRef"
+                type="file"
+                accept=".json,application/json"
+                class="hidden"
+                @change="handleImportFileSelected"
+              />
+              <button
+                type="button"
+                :disabled="importingBackup"
+                class="inline-flex items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-elevated px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-accent/60 disabled:opacity-50"
+                @click="triggerImportFilePicker"
+              >
+                <Upload class="h-3.5 w-3.5" />
+                {{ importingBackup ? '正在幂等恢复...' : '上传 JSON 恢复' }}
+              </button>
+
+              <button
+                type="button"
+                :disabled="creatingSnapshot"
+                class="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/40 bg-indigo-500/15 px-3.5 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500 hover:text-white disabled:opacity-50"
+                @click="handleCreateManualSnapshot"
+              >
+                <Plus class="h-3.5 w-3.5" />
+                {{ creatingSnapshot ? '正在生成...' : '立即创建本地快照' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 自动快照策略配置行 -->
+          <div class="mt-4 flex flex-wrap items-center gap-4 rounded-xl border border-canvas-border bg-canvas-elevated p-3.5 text-xs">
+            <label class="inline-flex cursor-pointer items-center gap-2 font-medium text-zinc-200">
+              <input
+                type="checkbox"
+                :checked="systemSettings.autoBackupEnabled"
+                :disabled="savingSettings"
+                class="rounded border-zinc-600 bg-zinc-800 text-accent focus:ring-0"
+                @change="
+                  handlePatchSystemSettings({
+                    autoBackupEnabled: ($event.target as HTMLInputElement).checked,
+                  })
+                "
+              />
+              开启定期自动快照
+            </label>
+
+            <div class="flex items-center gap-1.5 text-zinc-400">
+              <span>快照间隔：</span>
+              <button
+                v-for="hrs in [6, 12, 24, 72]"
+                :key="hrs"
+                type="button"
+                :disabled="savingSettings || !systemSettings.autoBackupEnabled"
+                class="rounded-lg px-2.5 py-1 font-mono transition disabled:opacity-40"
+                :class="
+                  systemSettings.autoBackupIntervalHours === hrs
+                    ? 'bg-accent/20 text-accent font-semibold'
+                    : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700'
+                "
+                @click="handlePatchSystemSettings({ autoBackupIntervalHours: hrs })"
+              >
+                {{ hrs }}h
+              </button>
+            </div>
+
+            <div class="flex items-center gap-1.5 text-zinc-400">
+              <span>保留最近自动快照：</span>
+              <button
+                v-for="cnt in [5, 10, 20]"
+                :key="cnt"
+                type="button"
+                :disabled="savingSettings"
+                class="rounded-lg px-2.5 py-1 font-mono transition disabled:opacity-40"
+                :class="
+                  systemSettings.autoBackupKeepCount === cnt
+                    ? 'bg-accent/20 text-accent font-semibold'
+                    : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700'
+                "
+                @click="handlePatchSystemSettings({ autoBackupKeepCount: cnt })"
+              >
+                {{ cnt }} 份
+              </button>
+            </div>
+          </div>
+
+          <!-- 本地快照历史表格 -->
+          <div
+            v-if="backupSnapshots.length === 0"
+            class="mt-4 rounded-xl border border-canvas-border bg-canvas-elevated/50 py-8 text-center text-xs text-zinc-500"
+          >
+            本地快照目录尚无记录，点击右上角「立即创建本地快照」即可生成首份基线备份
+          </div>
+          <div v-else class="mt-4 overflow-hidden rounded-xl border border-canvas-border">
+            <div class="overflow-x-auto">
+              <table class="min-w-full divide-y divide-canvas-border text-left text-xs">
+                <thead class="bg-canvas-elevated text-zinc-400">
+                  <tr>
+                    <th class="px-4 py-2.5 font-medium">快照文件名</th>
+                    <th class="px-4 py-2.5 font-medium">类型</th>
+                    <th class="px-4 py-2.5 font-medium">元数据覆盖摘要</th>
+                    <th class="px-4 py-2.5 font-medium">大小 / 时间</th>
+                    <th class="px-4 py-2.5 text-right font-medium">操作</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-canvas-border/70 text-zinc-200">
+                  <tr v-for="snap in backupSnapshots" :key="snap.fileName" class="hover:bg-white/[0.02]">
+                    <td class="px-4 py-2.5 font-mono text-white">{{ snap.fileName }}</td>
+                    <td class="px-4 py-2.5">
+                      <span
+                        class="rounded px-2 py-0.5 text-[11px]"
+                        :class="
+                          snap.isAuto
+                            ? 'bg-sky-500/15 text-sky-300'
+                            : 'bg-indigo-500/15 text-indigo-300'
+                        "
+                      >
+                        {{ snap.isAuto ? '自动滚动' : '手动/导入前' }}
+                      </span>
+                    </td>
+                    <td class="px-4 py-2.5 text-zinc-400">
+                      <span v-if="snap.summary">
+                        Coser {{ snap.summary.cosers }} · 套图 {{ snap.summary.albums }} · 单媒体
+                        {{ snap.summary.mediaItems }} · 画册 {{ snap.summary.playlists }} · 密码
+                        {{ snap.summary.archivePasswords }}
+                      </span>
+                      <span v-else>-</span>
+                    </td>
+                    <td class="px-4 py-2.5 font-mono text-zinc-400">
+                      {{ formatBytes(snap.sizeBytes) }} · {{ formatDateTime(snap.createdAt) }}
+                    </td>
+                    <td class="px-4 py-2.5 text-right">
+                      <div class="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          :disabled="restoringSnapshotName === snap.fileName"
+                          class="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500 hover:text-white disabled:opacity-50"
+                          @click="handleRestoreSnapshot(snap.fileName)"
+                        >
+                          <RotateCcw class="h-3 w-3" />
+                          {{ restoringSnapshotName === snap.fileName ? '恢复中...' : '恢复' }}
+                        </button>
+                        <a
+                          :href="buildSnapshotDownloadUrl(snap.fileName)"
+                          class="inline-flex items-center gap-1 rounded-lg bg-canvas-elevated px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-700 hover:text-white"
+                        >
+                          <Download class="h-3 w-3" />
+                          下载
+                        </a>
+                        <button
+                          type="button"
+                          class="rounded-lg p-1 text-zinc-400 transition hover:bg-rose-500/20 hover:text-rose-300"
+                          title="删除此快照"
+                          @click="handleDeleteSnapshot(snap.fileName)"
+                        >
+                          <Trash2 class="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. 轻量隐私护盾（老板键遮罩 + 可选 4 位访客 PIN 门禁） -->
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+            <h3 class="flex items-center gap-2 text-sm font-semibold text-white">
+              <Shield class="h-4 w-4 text-emerald-400" />
+              桌面/移动端老板键毛玻璃隐私护盾
+            </h3>
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              在任意页面或灯箱中，按键盘左上角
+              <kbd class="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">`</kbd>
+              键、连续双击
+              <kbd class="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">Esc</kbd>
+              或点击导航栏盾牌图标，可瞬间将画面切换为中性服务器监控面板、全屏毛玻璃防窥并自动暂停正在播放的视频。
+            </p>
+            <div class="mt-4">
+              <button
+                type="button"
+                class="inline-flex items-center gap-2 rounded-xl bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500 hover:text-white"
+                @click="uiSyncStore.activateBossShield()"
+              >
+                <Shield class="h-3.5 w-3.5" />
+                立即体验老板键隐私护盾
+              </button>
+            </div>
+          </div>
+
+          <div class="rounded-2xl border border-canvas-border bg-canvas-card p-5">
+            <div class="flex items-center justify-between">
+              <h3 class="flex items-center gap-2 text-sm font-semibold text-white">
+                <Lock class="h-4 w-4 text-amber-400" />
+                可选 4 位数字访客 PIN 门禁
+              </h3>
+              <span
+                class="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                :class="
+                  systemSettings.pinEnabled
+                    ? 'bg-amber-500/15 text-amber-300'
+                    : 'bg-zinc-800 text-zinc-400'
+                "
+              >
+                {{ systemSettings.pinEnabled ? '已启用门禁' : '未启用（免密直连）' }}
+              </span>
+            </div>
+
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              防止家庭 Wi-Fi 访客误入内网端口。开启后新设备首次访问需输入 4 位数字 PIN 解锁，本机验证一次后通过安全 Cookie 长效免重输。
+            </p>
+
+            <form
+              class="mt-4 flex flex-wrap items-center gap-2"
+              @submit.prevent="handleSaveVisitorPin(true)"
+            >
+              <input
+                v-model="newPinInput"
+                type="password"
+                inputmode="numeric"
+                maxlength="4"
+                placeholder="输入 4 位数字 PIN (如 8095)"
+                class="w-52 rounded-xl border border-canvas-border bg-canvas-elevated px-3.5 py-2 font-mono text-xs text-white placeholder-zinc-500 outline-none focus:border-accent"
+              />
+              <button
+                type="submit"
+                :disabled="savingPin || newPinInput.trim().length !== 4"
+                class="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
+              >
+                {{ systemSettings.pinEnabled ? '更换 PIN 码' : '开启 PIN 门禁' }}
+              </button>
+
+              <button
+                v-if="systemSettings.pinEnabled"
+                type="button"
+                :disabled="savingPin"
+                class="rounded-xl border border-canvas-border bg-canvas-elevated px-3 py-2 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-white"
+                @click="handleLockCurrentDevice"
+              >
+                锁定本机测试
+              </button>
+
+              <button
+                v-if="systemSettings.pinEnabled"
+                type="button"
+                :disabled="savingPin"
+                class="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 transition hover:bg-rose-600 hover:text-white"
+                @click="handleSaveVisitorPin(false)"
+              >
+                关闭门禁
+              </button>
+            </form>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- 面板 8：隔离的推广垃圾文件表格与一键安全清理 -->
     <section v-if="activePanel === 'junks'" class="mt-4">
       <div v-if="junkFiles.length > 0" class="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span class="text-xs text-zinc-400">
