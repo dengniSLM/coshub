@@ -319,6 +319,22 @@ type FavoriteMediaListResult struct {
 	Total int                `json:"total"`
 }
 
+// VideoFilter 定义全库独立「视频馆」的多维筛选与排序参数
+type VideoFilter struct {
+	Query          string
+	CoserID        *int64
+	FavoriteOnly   bool
+	DurationBucket string // "" | "short" (<60s) | "medium" (60~300s) | "long" (>300s)
+	SortBy         string // "recent" | "duration" | "size" | "last_played" | "random"
+	Limit          int
+	Offset         int
+}
+
+type VideoListResult struct {
+	Items []MediaWithContext `json:"items"`
+	Total int                `json:"total"`
+}
+
 // Playlist 表示用户创建的自定义主题画册或视频播单
 type Playlist struct {
 	ID              int64     `json:"id"`

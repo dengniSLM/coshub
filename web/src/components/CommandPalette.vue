@@ -123,9 +123,17 @@ const quickActions = [
     run: () => triggerRandomJump(false),
   },
   {
+    key: 'quick-videos',
+    label: '前往全库视频馆',
+    hint: '连续刷片',
+    icon: Film,
+    accentClass: 'text-emerald-400',
+    run: () => navigateTo('/videos'),
+  },
+  {
     key: 'quick-favorites',
     label: '前往单张精选神图墙',
-    hint: '三级收藏',
+    hint: '专题画册',
     icon: Heart,
     accentClass: 'text-rose-400',
     run: () => navigateTo('/favorites'),
@@ -135,7 +143,7 @@ const quickActions = [
     label: '前往归档解压与维护中心',
     hint: '队列/扫描',
     icon: HardDrive,
-    accentClass: 'text-emerald-400',
+    accentClass: 'text-sky-400',
     run: () => navigateTo('/library'),
   },
 ]

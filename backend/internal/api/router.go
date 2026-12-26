@@ -99,10 +99,13 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Post("/albums/{id}/favorite", srv.handleToggleAlbumFavorite)
 		apiRouter.Put("/albums/{id}/progress", srv.handleUpdateAlbumProgress)
 
+		apiRouter.Get("/videos", srv.handleListVideos)
+
 		apiRouter.Get("/media/{id}/thumb", srv.handleMediaThumb)
 		apiRouter.Get("/media/{id}/preview", srv.handleMediaPreview)
 		apiRouter.Get("/media/{id}/original", srv.handleMediaOriginal)
 		apiRouter.Get("/media/{id}/stream", srv.handleMediaStream)
+		apiRouter.Get("/media/{id}/exif", srv.handleMediaExif)
 		apiRouter.Post("/media/{id}/favorite", srv.handleToggleMediaFavorite)
 		apiRouter.Put("/media/{id}/progress", srv.handleUpdateMediaProgress)
 
