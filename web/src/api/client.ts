@@ -123,8 +123,16 @@ export interface AdjacentAlbumSummary {
   readStatus: number
 }
 
+export interface AlbumTagBadge {
+  name: string
+  category: string
+  source: 'manual' | 'ai' | string
+  confidence: number
+}
+
 export interface AlbumDetail extends Album {
   tags: string[]
+  aiTags?: AlbumTagBadge[]
   sections: AlbumSection[]
   mediaItems: MediaItem[]
   prevAlbum?: AdjacentAlbumSummary | null
@@ -262,13 +270,14 @@ export interface LibraryStatusResponse {
 
 export interface ThemeChip {
   name: string
-  kind: 'tag' | 'theme'
+  kind: 'tag' | 'ai_tag' | 'theme' | string
   category?: string
   albumCount: number
 }
 
 export interface ExploreThemesResponse {
   customTags: ThemeChip[]
+  aiTags?: ThemeChip[]
   autoThemes: ThemeChip[]
 }
 
@@ -1122,4 +1131,133 @@ export function deleteBackupSnapshot(fileName: string): Promise<{ deleted: strin
     `/api/v1/system/backups/${encodeURIComponent(fileName)}`,
     { method: 'DELETE' },
   )
+}
+
+// ==================== Phase 5: 离线多模态 AI 视觉增强接口 ====================
+
+export type AIIndexMode = 'paused' | 'representatives' | 'all'
+
+export interface AIIndexProgress {
+  totalReadyMedia: number
+  indexedMedia: number
+  totalAlbums: number
+  coveredAlbums: number
+  aiTaggedAlbums: number
+}
+
+export interface AIStatusSnapshot {
+  workerUrl: string
+  workerOnline: boolean
+  workerReady: boolean
+  workerMessage: string
+  modelName: string
+  taxonomySize: number
+  mode: AIIndexMode
+  activeStage:
+    | 'idle'
+    | 'waiting_busy'
+    | 'stage1_representatives'
+    | 'stage2_full'
+    | 'reclassifying'
+    | string
+  running: boolean
+  inMemoryVectors: number
+  inMemoryBytes: number
+  progress: AIIndexProgress
+  speedPerSec: number
+  etaSeconds: number
+  sessionProcessed: number
+  lastError?: string
+}
+
+export interface ScoredMediaWithContext extends MediaWithContext {
+  score: number
+}
+
+export interface ScoredAlbumCard extends Album {
+  score: number
+  bestMediaId: number
+  hitFrames: number
+}
+
+export interface AISemanticSearchResponse {
+  query: string
+  indexedMedia: number
+  durationMs: number
+  albums: ScoredAlbumCard[]
+  mediaItems: ScoredMediaWithContext[]
+}
+
+export interface AISimilarMediaResponse {
+  anchorMediaId: number
+  anchorAlbumId: number
+  crossAlbumOnly: boolean
+  indexedMedia: number
+  durationMs: number
+  items: ScoredMediaWithContext[]
+}
+
+export function fetchAIStatus(): Promise<AIStatusSnapshot> {
+  return requestJSON<AIStatusSnapshot>('/api/v1/ai/status')
+}
+
+export function controlAIIndex(
+  action: 'start_representatives' | 'start_all' | 'pause' | 'reclassify_tags',
+): Promise<{ ok?: boolean; started?: boolean; status: AIStatusSnapshot }> {
+  return requestJSON<{ ok?: boolean; started?: boolean; status: AIStatusSnapshot }>(
+    '/api/v1/ai/index/control',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    },
+  )
+}
+
+export function fetchAISemanticSearch(params: {
+  q: string
+  target?: 'both' | 'media' | 'albums'
+  coserId?: number
+  limit?: number
+  albumLimit?: number
+  minScore?: number
+}): Promise<AISemanticSearchResponse> {
+  const sp = new URLSearchParams({ q: params.q })
+  if (params.target) sp.set('target', params.target)
+  if (params.coserId && params.coserId > 0) sp.set('coserId', String(params.coserId))
+  if (params.limit) sp.set('limit', String(params.limit))
+  if (params.albumLimit) sp.set('albumLimit', String(params.albumLimit))
+  if (params.minScore !== undefined) sp.set('minScore', String(params.minScore))
+  return requestJSON<AISemanticSearchResponse>(`/api/v1/ai/search?${sp.toString()}`)
+}
+
+export function fetchSimilarMedia(
+  mediaId: number,
+  params?: {
+    limit?: number
+    crossAlbumOnly?: boolean
+    minScore?: number
+  },
+): Promise<AISimilarMediaResponse> {
+  const sp = new URLSearchParams()
+  if (params?.limit) sp.set('limit', String(params.limit))
+  if (params?.crossAlbumOnly !== undefined) {
+    sp.set('crossAlbumOnly', params.crossAlbumOnly ? 'true' : 'false')
+  }
+  if (params?.minScore !== undefined) sp.set('minScore', String(params.minScore))
+  const qs = sp.toString()
+  return requestJSON<AISimilarMediaResponse>(
+    `/api/v1/media/${mediaId}/similar${qs ? `?${qs}` : ''}`,
+  )
+}
+
+export function submitAlbumAITagFeedback(
+  albumId: number,
+  body: { tag: string; action: 'promote' | 'reject' },
+): Promise<AlbumDetail> {
+  return requestJSON<AlbumDetail>(`/api/v1/albums/${albumId}/ai-tags`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }

@@ -1,13 +1,14 @@
 import { nextTick } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import ExploreView from '@/views/ExploreView.vue'
-import CosersView from '@/views/CosersView.vue'
-import CoserDetailView from '@/views/CoserDetailView.vue'
-import AlbumsView from '@/views/AlbumsView.vue'
-import AlbumDetailView from '@/views/AlbumDetailView.vue'
-import VideosView from '@/views/VideosView.vue'
-import FavoritesView from '@/views/FavoritesView.vue'
-import LibraryView from '@/views/LibraryView.vue'
+
+const CosersView = () => import('@/views/CosersView.vue')
+const CoserDetailView = () => import('@/views/CoserDetailView.vue')
+const AlbumsView = () => import('@/views/AlbumsView.vue')
+const AlbumDetailView = () => import('@/views/AlbumDetailView.vue')
+const VideosView = () => import('@/views/VideosView.vue')
+const FavoritesView = () => import('@/views/FavoritesView.vue')
+const LibraryView = () => import('@/views/LibraryView.vue')
 
 // 接管浏览器默认过早的滚动恢复，交由 Vue Router 在 KeepAlive DOM 重新激活后精确恢复
 if (typeof window !== 'undefined' && 'scrollRestoration' in window.history) {

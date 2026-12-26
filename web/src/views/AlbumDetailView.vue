@@ -20,6 +20,7 @@ import {
   BookmarkCheck,
   Download,
   Dices,
+  Sparkles,
   X,
 } from '@lucide/vue'
 import {
@@ -29,6 +30,7 @@ import {
   fetchCosers,
   fetchRandomAlbum,
   patchAlbum,
+  submitAlbumAITagFeedback,
   toggleAlbumFavorite,
   toggleMediaFavorite,
   updateAlbumProgress,
@@ -193,6 +195,26 @@ function handlePlaylistAddedNotice(name: string, count: number) {
   if (!playlistTargetAlbumMode.value) {
     batchMode.value = false
     selectedMediaIds.clear()
+  }
+}
+
+async function handleAITagFeedback(tagName: string, action: 'promote' | 'reject') {
+  if (!album.value) return
+  try {
+    const updated = await submitAlbumAITagFeedback(album.value.id, {
+      tag: tagName,
+      action,
+    })
+    album.value.tags = updated.tags
+    album.value.aiTags = updated.aiTags
+    uiSyncStore.invalidateThemesCache()
+    showActionNotice(
+      action === 'promote'
+        ? `已将 AI 视觉标签「#${tagName}」采纳为永久手工标签`
+        : `已移除误标词「${tagName}」（后续重算不再出现）`,
+    )
+  } catch {
+    // ignore
   }
 }
 
@@ -684,16 +706,54 @@ onBeforeUnmount(() => {
             {{ album.themeTitle }}
           </h1>
 
-          <!-- 自定义标签胶囊 -->
-          <div v-if="album.tags && album.tags.length > 0" class="mt-2 flex flex-wrap gap-1.5">
+          <!-- 手工自定义标签 + 离线 AI 视觉识别标签胶囊 -->
+          <div
+            v-if="
+              (album.tags && album.tags.length > 0) ||
+              (album.aiTags && album.aiTags.length > 0)
+            "
+            class="mt-2 flex flex-wrap items-center gap-1.5"
+          >
             <RouterLink
               v-for="tag in album.tags"
-              :key="tag"
+              :key="`manual-${tag}`"
               :to="{ path: '/albums', query: { q: tag } }"
-              class="rounded-full border border-zinc-700 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] text-zinc-300 transition hover:border-accent hover:text-accent"
+              class="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 text-[11px] font-medium text-accent transition hover:bg-accent hover:text-white"
+              title="手工标签：点击查找同标签作品"
             >
               #{{ tag }}
             </RouterLink>
+
+            <div
+              v-for="aiBadge in album.aiTags"
+              :key="`ai-${aiBadge.name}`"
+              class="group inline-flex items-center overflow-hidden rounded-full border border-purple-500/35 bg-purple-500/10 text-[11px] text-purple-200 transition hover:border-purple-400"
+            >
+              <RouterLink
+                :to="{ path: '/albums', query: { q: aiBadge.name } }"
+                class="inline-flex items-center gap-1 py-0.5 pl-2.5 pr-1.5 transition hover:text-white"
+                :title="`离线 AI 视觉识别标签（置信度 ${Math.round(aiBadge.confidence * 100)}%）：点击查看全部含「${aiBadge.name}」的作品`"
+              >
+                <Sparkles class="h-2.5 w-2.5 text-purple-400" />
+                <span>{{ aiBadge.name }}</span>
+              </RouterLink>
+              <button
+                type="button"
+                class="px-1 py-0.5 text-purple-300/70 transition hover:bg-emerald-500/25 hover:text-emerald-300"
+                title="采纳转正为永久手工标签"
+                @click="handleAITagFeedback(aiBadge.name, 'promote')"
+              >
+                <Check class="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                class="py-0.5 pl-1 pr-2 text-purple-300/70 transition hover:bg-rose-500/25 hover:text-rose-300"
+                title="剔除此误标词（重算永不回弹）"
+                @click="handleAITagFeedback(aiBadge.name, 'reject')"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </div>
           </div>
 
           <p class="mt-1.5 truncate font-mono text-xs text-zinc-500" :title="album.relPath">
