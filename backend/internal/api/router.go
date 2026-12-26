@@ -95,6 +95,7 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 	r.Use(srv.accessLogMiddleware)
 	r.Use(middleware.Recoverer)
 	r.Use(srv.corsMiddleware)
+	r.Use(middleware.GetHead)
 
 	r.Route("/api/v1", func(apiRouter chi.Router) {
 		apiRouter.Use(srv.pinAuthMiddleware)

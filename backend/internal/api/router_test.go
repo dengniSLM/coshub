@@ -50,6 +50,14 @@ func TestHealthEndpoint(t *testing.T) {
 	if !resp.MediaRootExists || !resp.CacheRootExists {
 		t.Fatalf("目录存在性检查应为 true: %+v", resp)
 	}
+
+	// 验证 HTTP HEAD 探测请求在所有 GET 路由上自动兼容（供 Safari / 播放器媒体流元数据探测）
+	headReq := httptest.NewRequest(http.MethodHead, "/api/v1/health", nil)
+	headRec := httptest.NewRecorder()
+	router.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK {
+		t.Fatalf("期望 HEAD 请求返回 200，实际获得 %d", headRec.Code)
+	}
 }
 
 func TestUnknownAPIReturnsJSON404(t *testing.T) {
