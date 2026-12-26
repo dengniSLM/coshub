@@ -21,6 +21,7 @@ type Config struct {
 	MaxExtractWorkers       int
 	MinFreeDiskPercent      float64
 	VAAPIDevice             string
+	AIWorkerURL             string
 	Version                 string
 	DefaultArchivePasswords []string
 }
@@ -38,6 +39,7 @@ func Load() Config {
 		MaxExtractWorkers:       clampInt(getEnvInt("MAX_EXTRACT_WORKERS", 3), 1, 3),
 		MinFreeDiskPercent:      getEnvFloat("MIN_FREE_DISK_PERCENT", 10.0),
 		VAAPIDevice:             getEnv("VAAPI_DEVICE", "/dev/dri/renderD128"),
+		AIWorkerURL:             strings.TrimRight(getEnv("AI_WORKER_URL", "http://127.0.0.1:38096"), "/"),
 		Version:                 getEnv("APP_VERSION", DefaultVersion),
 		DefaultArchivePasswords: parsePasswordList(os.Getenv("DEFAULT_ARCHIVE_PASSWORDS")),
 	}

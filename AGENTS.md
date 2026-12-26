@@ -20,6 +20,7 @@
   - 第二阶段细化实施计划：[docs/05-phase2-implementation-plan.md](./docs/05-phase2-implementation-plan.md)
   - 第三阶段细化实施计划：[docs/06-phase3-implementation-plan.md](./docs/06-phase3-implementation-plan.md)
   - 第四阶段细化实施计划：[docs/07-phase4-implementation-plan.md](./docs/07-phase4-implementation-plan.md)
+  - 第五阶段细化实施计划：[docs/08-phase5-implementation-plan.md](./docs/08-phase5-implementation-plan.md)
 
 ---
 

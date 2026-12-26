@@ -22,7 +22,7 @@ func (s *Store) ListVideos(ctx context.Context, f VideoFilter) (VideoListResult,
 		args = append(args, "%"+q+"%")
 		idx := len(args)
 		conds = append(conds, fmt.Sprintf(
-			"((m.file_name || ' ' || a.theme_title || ' ' || a.issue_code || ' ' || a.raw_dir_name) ILIKE $%d OR (c.name || ' ' || c.aliases_text) ILIKE $%d OR EXISTS (SELECT 1 FROM album_tags at JOIN tags t ON t.id = at.tag_id WHERE at.album_id = a.id AND t.name ILIKE $%d))",
+			"((m.file_name || ' ' || a.theme_title || ' ' || a.issue_code || ' ' || a.raw_dir_name) ILIKE $%d OR (c.name || ' ' || c.aliases_text) ILIKE $%d OR EXISTS (SELECT 1 FROM album_tags at JOIN tags t ON t.id = at.tag_id WHERE at.album_id = a.id AND at.source <> 'rejected' AND t.name ILIKE $%d))",
 			idx, idx, idx,
 		))
 	}
