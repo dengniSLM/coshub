@@ -123,6 +123,25 @@ func (s *Server) handleRandomAlbum(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, alb)
 }
 
+func parseCSVInt64IDs(raw string, maxCount int) []int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || maxCount <= 0 {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	rawIDs := make([]int64, 0, min(len(parts), maxCount))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if id, err := strconv.ParseInt(part, 10, 64); err == nil && id > 0 {
+			rawIDs = append(rawIDs, id)
+		}
+	}
+	return store.SanitizeExcludeIDs(rawIDs, maxCount)
+}
+
 func (s *Server) handleRandomMedia(w http.ResponseWriter, req *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -130,8 +149,9 @@ func (s *Server) handleRandomMedia(w http.ResponseWriter, req *http.Request) {
 	qv := req.URL.Query()
 	limit := parseQueryInt(qv.Get("limit"), 18)
 	mediaType := qv.Get("mediaType")
+	excludeIDs := parseCSVInt64IDs(qv.Get("excludeIds"), 500)
 
-	items, err := s.store.GetRandomMedia(req.Context(), limit, mediaType)
+	items, err := s.store.GetRandomMedia(req.Context(), limit, mediaType, excludeIDs...)
 	if err != nil {
 		s.logger.Error("随机抽取单图流失败", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "随机抽取单图失败"})

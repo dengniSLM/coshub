@@ -112,12 +112,25 @@ type MediaItem struct {
 	CreatedAt       time.Time  `json:"createdAt"`
 }
 
-// AlbumDetail 聚合套图完整详情、自定义标签、子分组及自然排序后的全部媒体文件
+// AdjacentAlbumSummary 表示同 Coser 下相邻（上一套 / 下一套）作品的轻量导航摘要
+type AdjacentAlbumSummary struct {
+	ID           int64  `json:"id"`
+	IssueCode    string `json:"issueCode"`
+	ThemeTitle   string `json:"themeTitle"`
+	CoverMediaID *int64 `json:"coverMediaId"`
+	ImageCount   int    `json:"imageCount"`
+	VideoCount   int    `json:"videoCount"`
+	ReadStatus   int16  `json:"readStatus"`
+}
+
+// AlbumDetail 聚合套图完整详情、自定义标签、子分组、相邻作品导航及自然排序后的全部媒体文件
 type AlbumDetail struct {
 	Album
-	Tags       []string       `json:"tags"`
-	Sections   []AlbumSection `json:"sections"`
-	MediaItems []MediaItem    `json:"mediaItems"`
+	Tags       []string              `json:"tags"`
+	Sections   []AlbumSection        `json:"sections"`
+	MediaItems []MediaItem           `json:"mediaItems"`
+	PrevAlbum  *AdjacentAlbumSummary `json:"prevAlbum,omitempty"`
+	NextAlbum  *AdjacentAlbumSummary `json:"nextAlbum,omitempty"`
 }
 
 // MediaWithContext 在单张媒体基础上附带所属套图与 Coser 溯源信息（用于精选墙与随机神图流）

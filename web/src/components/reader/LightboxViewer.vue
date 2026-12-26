@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { RouterLink } from 'vue-router'
 import {
   ArrowLeft,
+  ArrowRight,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   ZoomIn,
@@ -17,13 +19,16 @@ import {
   Heart,
   ImagePlus,
   UserCheck,
+  Users,
   ExternalLink,
+  Dices,
 } from '@lucide/vue'
 import {
   patchAlbum,
   patchCoser,
   toggleMediaFavorite,
   updateMediaProgress,
+  type AdjacentAlbumSummary,
   type MediaItem,
 } from '@/api/client'
 import {
@@ -43,10 +48,15 @@ const props = withDefaults(
     albumTitle: string
     albumId?: number
     coserId?: number
+    coserName?: string
+    prevAlbum?: AdjacentAlbumSummary | null
+    nextAlbum?: AdjacentAlbumSummary | null
     allowSwitchWebtoon?: boolean
   }>(),
   {
     allowSwitchWebtoon: true,
+    prevAlbum: null,
+    nextAlbum: null,
   },
 )
 
@@ -56,14 +66,32 @@ const emit = defineEmits<{
   pageChange: [index: number, item: MediaItem]
   coverUpdated: [mediaId: number]
   avatarUpdated: [mediaId: number]
+  navigateAlbum: [albumId: number]
+  randomNextAlbum: []
 }>()
 
 // 画轨帧间距（px），模仿原生相册翻页时的黑色呼吸间隙
 const SLIDE_GAP = 20
 const SWIPE_ANIM_MS = 260
+const SLIDESHOW_INTERVAL_KEY = 'coshub:slideshowSec'
+const DUAL_PAGE_STORAGE_KEY = 'coshub:dualPageSpread'
+
+function loadInitialSlideshowSec(): 3 | 5 | 8 {
+  if (typeof window === 'undefined') return 5
+  const raw = Number(window.localStorage.getItem(SLIDESHOW_INTERVAL_KEY))
+  if (raw === 3 || raw === 5 || raw === 8) return raw
+  return 5
+}
+
+function loadInitialDualPage(): boolean {
+  if (typeof window === 'undefined') return false
+  return window.localStorage.getItem(DUAL_PAGE_STORAGE_KEY) === '1'
+}
 
 const currentIndex = ref(props.startIndex)
 const useOriginal = ref(false)
+const dualPageMode = ref(loadInitialDualPage())
+const slideshowSec = ref<3 | 5 | 8>(loadInitialSlideshowSec())
 const loadedKeys = reactive(new Set<string>())
 
 // 当前激活图片的缩放与漫游状态
@@ -131,32 +159,101 @@ let lockedBodyScrollY = 0
 
 const currentItem = computed(() => props.items[currentIndex.value] ?? null)
 const slideStride = computed(() => Math.max(320, stageWidth.value) + SLIDE_GAP)
+const isCrossAlbumGallery = computed(() => !props.allowSwitchWebtoon)
 
-// 同时驻留 prev / current / next 三个槽位，保证相邻图片提前解码就绪、跟手滑动立即可见
+// 判断某张媒体是否为可参与双页画册并排的竖版/方版图片（横幅宽景大片或视频自动独占单屏）
+function isSpreadEligibleImage(item: MediaItem | undefined): boolean {
+  if (!item || item.mediaType !== 'image') return false
+  if (item.width > 0 && item.height > 0 && item.width > item.height * 1.08) {
+    return false
+  }
+  return true
+}
+
+const isDualPageEffective = computed(
+  () => dualPageMode.value && stageWidth.value >= 768 && scale.value <= 1,
+)
+
+function canPairSpreadAt(idx: number): boolean {
+  if (!isDualPageEffective.value) return false
+  if (idx < 0 || idx + 1 >= props.items.length) return false
+  return isSpreadEligibleImage(props.items[idx]) && isSpreadEligibleImage(props.items[idx + 1])
+}
+
+const prevStepIndex = computed<number | null>(() => {
+  const cur = currentIndex.value
+  if (cur <= 0) return null
+  if (cur >= 2 && canPairSpreadAt(cur - 2)) {
+    return cur - 2
+  }
+  return cur - 1
+})
+
+const nextStepIndex = computed<number | null>(() => {
+  const cur = currentIndex.value
+  const step = canPairSpreadAt(cur) ? 2 : 1
+  const target = cur + step
+  return target < props.items.length ? target : null
+})
+
+const isAtLastScreen = computed(() => nextStepIndex.value === null && props.items.length > 0)
+
+const pageIndicatorText = computed(() => {
+  const cur = currentIndex.value
+  if (canPairSpreadAt(cur)) {
+    return `${cur + 1}-${cur + 2} / ${props.items.length}`
+  }
+  return `${cur + 1} / ${props.items.length}`
+})
+
+// 同时驻留 prev / current / next 三个槽位，双页模式下单槽位可承载左/右并排双页
 interface VirtualSlide {
   index: number
   offset: -1 | 0 | 1
   item: MediaItem
+  secondaryIndex: number | null
+  secondaryItem: MediaItem | null
+}
+
+function buildSlideFor(idx: number, offset: -1 | 0 | 1, maxExclusive?: number): VirtualSlide | null {
+  if (idx < 0 || idx >= props.items.length) return null
+  const primary = props.items[idx]
+  let secIdx: number | null = null
+  let secItem: MediaItem | null = null
+  if (canPairSpreadAt(idx) && (maxExclusive === undefined || idx + 1 < maxExclusive)) {
+    secIdx = idx + 1
+    secItem = props.items[idx + 1]
+  }
+  return {
+    index: idx,
+    offset,
+    item: primary,
+    secondaryIndex: secIdx,
+    secondaryItem: secItem,
+  }
 }
 
 const virtualSlides = computed<VirtualSlide[]>(() => {
   const out: VirtualSlide[] = []
   const cur = currentIndex.value
-  for (const offset of [-1, 0, 1] as const) {
-    const idx = cur + offset
-    if (idx >= 0 && idx < props.items.length) {
-      out.push({
-        index: idx,
-        offset,
-        item: props.items[idx],
-      })
-    }
+  const pIdx = prevStepIndex.value
+  if (pIdx !== null) {
+    const pSlide = buildSlideFor(pIdx, -1, cur)
+    if (pSlide) out.push(pSlide)
+  }
+  const cSlide = buildSlideFor(cur, 0)
+  if (cSlide) out.push(cSlide)
+  const nIdx = nextStepIndex.value
+  if (nIdx !== null) {
+    const nSlide = buildSlideFor(nIdx, 1)
+    if (nSlide) out.push(nSlide)
   }
   return out
 })
 
 const effectiveAlbumId = computed(() => props.albumId || currentItem.value?.albumId || 0)
 const effectiveCoserId = computed(() => props.coserId || currentItem.value?.coserId || 0)
+const effectiveCoserName = computed(() => props.coserName || currentItem.value?.coserName || '')
 
 const backdropOpacity = computed(() => {
   if (pullDownY.value <= 0) return 0.96
@@ -174,25 +271,30 @@ const currentVideoSrc = computed(() => {
   return mediaStreamUrl(item.id, forceTranscode.value)
 })
 
-function slideImageSrc(slide: VirtualSlide): string {
-  if (slide.item.mediaType !== 'image') return mediaThumbUrl(slide.item.id)
-  if (slide.offset === 0 && useOriginal.value) {
-    return mediaOriginalUrl(slide.item.id)
+function mediaImageSrc(item: MediaItem, isActiveSlide: boolean): string {
+  if (item.mediaType !== 'image') return mediaThumbUrl(item.id)
+  if (isActiveSlide && useOriginal.value) {
+    return mediaOriginalUrl(item.id)
   }
-  return mediaPreviewUrl(slide.item.id)
+  return mediaPreviewUrl(item.id)
 }
 
-function slideLoadKey(slide: VirtualSlide): string {
-  const origFlag = slide.offset === 0 && useOriginal.value ? 'orig' : 'prev'
-  return `${slide.item.id}-${origFlag}`
+function mediaLoadKey(item: MediaItem, isActiveSlide: boolean): string {
+  const origFlag = isActiveSlide && useOriginal.value ? 'orig' : 'prev'
+  return `${item.id}-${origFlag}`
 }
 
-function markSlideLoaded(slide: VirtualSlide) {
-  loadedKeys.add(slideLoadKey(slide))
+function markMediaLoaded(item: MediaItem, isActiveSlide: boolean) {
+  loadedKeys.add(mediaLoadKey(item, isActiveSlide))
 }
 
-function isSlideLoaded(slide: VirtualSlide): boolean {
-  return loadedKeys.has(slideLoadKey(slide))
+function isMediaLoaded(item: MediaItem, isActiveSlide: boolean): boolean {
+  return loadedKeys.has(mediaLoadKey(item, isActiveSlide))
+}
+
+function isFilmstripActive(idx: number): boolean {
+  if (idx === currentIndex.value) return true
+  return canPairSpreadAt(currentIndex.value) && idx === currentIndex.value + 1
 }
 
 function showToast(msg: string) {
@@ -201,6 +303,42 @@ function showToast(msg: string) {
   toastTimer = setTimeout(() => {
     toastMessage.value = ''
   }, 2200)
+}
+
+function toggleDualPageMode() {
+  dualPageMode.value = !dualPageMode.value
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(DUAL_PAGE_STORAGE_KEY, dualPageMode.value ? '1' : '0')
+    } catch {
+      // ignore storage error
+    }
+  }
+  if (dualPageMode.value && scale.value > 1) {
+    resetTransform(false)
+  }
+  showToast(
+    dualPageMode.value
+      ? '已开启双页画册模式（相邻竖图自动并排，横图独占单屏）'
+      : '已切换为单页画廊模式',
+  )
+}
+
+function cycleSlideshowSpeed() {
+  const nextVal: 3 | 5 | 8 = slideshowSec.value === 3 ? 5 : slideshowSec.value === 5 ? 8 : 3
+  slideshowSec.value = nextVal
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(SLIDESHOW_INTERVAL_KEY, String(nextVal))
+    } catch {
+      // ignore storage error
+    }
+  }
+  if (slideshowPlaying.value) {
+    stopSlideshow()
+    startSlideshow()
+  }
+  showToast(`幻灯片轮播间隔：${nextVal} 秒`)
 }
 
 function resetTransform(animated = false) {
@@ -231,13 +369,19 @@ function settlePendingTrackAnimation() {
   }
 }
 
-// 带 GPU 阻尼滑轨动画翻到相邻上一张(-1)或下一张(+1)
+// 带 GPU 阻尼滑轨动画翻到相邻上一屏(-1)或下一屏(+1)
 function animateStep(dir: -1 | 1, startFromCurrentOffset = false) {
   settlePendingTrackAnimation()
-  const targetIdx = currentIndex.value + dir
-  if (targetIdx < 0 || targetIdx >= props.items.length) {
+  const targetIdx = dir === -1 ? prevStepIndex.value : nextStepIndex.value
+  if (targetIdx === null || targetIdx < 0 || targetIdx >= props.items.length) {
     if (dir === 1 && slideshowPlaying.value) {
       stopSlideshow()
+    }
+    if (dir === 1 && props.allowSwitchWebtoon) {
+      showControls.value = true
+      if (props.nextAlbum) {
+        showToast(`已至末页，可点击右下角连看下一期《${props.nextAlbum.themeTitle}》`)
+      }
     }
     snapBackTrack()
     return
@@ -251,7 +395,6 @@ function animateStep(dir: -1 | 1, startFromCurrentOffset = false) {
   }
 
   pendingTargetIndex = targetIdx
-  // 确保起始帧已提交后再开启 transition 滑向目标槽位
   requestAnimationFrame(() => {
     isTrackAnimating.value = true
     trackOffsetX.value = -dir * slideStride.value
@@ -279,9 +422,12 @@ function goTo(idx: number) {
   settlePendingTrackAnimation()
   const clamped = Math.max(0, Math.min(props.items.length - 1, idx))
   if (clamped === currentIndex.value) return
-  const diff = clamped - currentIndex.value
-  if (diff === 1 || diff === -1) {
-    animateStep(diff)
+  if (clamped === nextStepIndex.value) {
+    animateStep(1)
+    return
+  }
+  if (clamped === prevStepIndex.value) {
+    animateStep(-1)
     return
   }
   flushCurrentVideoProgress()
@@ -290,21 +436,26 @@ function goTo(idx: number) {
 }
 
 function prev() {
-  if (currentIndex.value > 0) {
+  if (prevStepIndex.value !== null) {
     animateStep(-1)
   }
 }
 
 function next() {
-  if (currentIndex.value < props.items.length - 1) {
+  if (nextStepIndex.value !== null) {
     animateStep(1)
-  } else if (slideshowPlaying.value) {
-    stopSlideshow()
+  } else {
+    if (slideshowPlaying.value) {
+      stopSlideshow()
+    }
+    if (props.allowSwitchWebtoon) {
+      showControls.value = true
+    }
   }
 }
 
 function preloadNeighbors(idx: number) {
-  for (const offset of [-2, -1, 1, 2, 3]) {
+  for (const offset of [-3, -2, -1, 1, 2, 3, 4]) {
     const target = props.items[idx + offset]
     if (target && target.mediaType === 'image') {
       const preImg = new Image()
@@ -329,6 +480,15 @@ function scrollFilmstripToActive() {
   })
 }
 
+function emitEffectivePageProgress(idx: number) {
+  // 双页并排时，若右页已是整套最后一张，以右页上报阅读进度确保整套正确标记为已读完
+  const reportIdx = canPairSpreadAt(idx) ? idx + 1 : idx
+  const item = props.items[reportIdx] ?? props.items[idx]
+  if (item) {
+    emit('pageChange', reportIdx, item)
+  }
+}
+
 watch(currentIndex, (idx) => {
   resetTransform(false)
   useOriginal.value = false
@@ -336,14 +496,11 @@ watch(currentIndex, (idx) => {
   lastSavedVideoSec = 0
   preloadNeighbors(idx)
   scrollFilmstripToActive()
-  const item = props.items[idx]
-  if (item) {
-    emit('pageChange', idx, item)
-  }
+  emitEffectivePageProgress(idx)
 })
 
-async function handleToggleFavorite() {
-  const item = currentItem.value
+async function handleToggleFavorite(target?: MediaItem) {
+  const item = target ?? currentItem.value
   if (!item) return
   const res = await toggleMediaFavorite(item.id)
   item.isFavorite = res.isFavorite
@@ -481,8 +638,8 @@ function computeReleaseVelocity(): { vx: number; vy: number } {
 }
 
 function applyRubberBandOffset(dx: number): number {
-  const atFirst = currentIndex.value === 0 && dx > 0
-  const atLast = currentIndex.value === props.items.length - 1 && dx < 0
+  const atFirst = prevStepIndex.value === null && dx > 0
+  const atLast = nextStepIndex.value === null && dx < 0
   if (atFirst || atLast) {
     return dx * 0.28
   }
@@ -556,17 +713,17 @@ function endSinglePointer(endX: number, endY: number) {
 
   if (axis === 'x') {
     const threshold = Math.min(160, Math.max(52, stageWidth.value * 0.17))
-    const goNext =
-      (dx < -threshold || (dx < -22 && vx < -0.32)) &&
-      currentIndex.value < props.items.length - 1
-    const goPrev =
-      (dx > threshold || (dx > 22 && vx > 0.32)) && currentIndex.value > 0
+    const wantNext = dx < -threshold || (dx < -22 && vx < -0.32)
+    const wantPrev = dx > threshold || (dx > 22 && vx > 0.32)
 
-    if (goNext) {
+    if (wantNext && nextStepIndex.value !== null) {
       animateStep(1, true)
-    } else if (goPrev) {
+    } else if (wantPrev && prevStepIndex.value !== null) {
       animateStep(-1, true)
     } else {
+      if (wantNext && nextStepIndex.value === null && props.allowSwitchWebtoon) {
+        showControls.value = true
+      }
       snapBackTrack()
     }
     return
@@ -632,7 +789,6 @@ function onTouchStart(e: TouchEvent) {
       e.target instanceof HTMLElement &&
       e.target.closest('video')
     ) {
-      // 允许在视频原生进度条/控制按钮上直接触控操作，若横向大幅滑动仍可在画布边缘翻页
       const rect = e.target.getBoundingClientRect()
       if (e.touches[0].clientY > rect.bottom - 56) {
         return
@@ -690,14 +846,18 @@ function onTouchEnd(e: TouchEvent) {
   }
 }
 
+function startSlideshow() {
+  slideshowPlaying.value = true
+  slideshowTimer = setInterval(() => {
+    next()
+  }, slideshowSec.value * 1000)
+}
+
 function toggleSlideshow() {
   if (slideshowPlaying.value) {
     stopSlideshow()
   } else {
-    slideshowPlaying.value = true
-    slideshowTimer = setInterval(() => {
-      next()
-    }, 4000)
+    startSlideshow()
   }
 }
 
@@ -796,6 +956,12 @@ function onKeyDown(e: KeyboardEvent) {
         useOriginal.value = !useOriginal.value
       }
       break
+    case 'p':
+    case 'P':
+      if (stageWidth.value >= 768 && currentItem.value?.mediaType === 'image') {
+        toggleDualPageMode()
+      }
+      break
     case 'm':
     case 'M':
       if (props.allowSwitchWebtoon) {
@@ -831,10 +997,7 @@ onMounted(() => {
 
   preloadNeighbors(currentIndex.value)
   scrollFilmstripToActive()
-  const initItem = currentItem.value
-  if (initItem) {
-    emit('pageChange', currentIndex.value, initItem)
-  }
+  emitEffectivePageProgress(currentIndex.value)
 })
 
 onBeforeUnmount(() => {
@@ -884,28 +1047,41 @@ onBeforeUnmount(() => {
         </button>
 
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1.5 sm:gap-2">
             <span class="truncate text-xs font-medium text-zinc-200 sm:text-sm">
               {{ currentItem?.albumTitle || albumTitle }}
             </span>
+
+            <!-- 跨套图混排画廊模式（随机神图流 / 单张精选墙）：顶栏一键穿越进原套图或 Coser 主页 -->
             <RouterLink
-              v-if="!allowSwitchWebtoon && currentItem?.albumId"
+              v-if="isCrossAlbumGallery && currentItem?.albumId"
               :to="`/albums/${currentItem.albumId}`"
-              class="inline-flex shrink-0 items-center gap-1 rounded-md bg-accent/20 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent hover:text-white"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md bg-accent/25 px-2 py-0.5 text-[11px] font-medium text-accent transition hover:bg-accent hover:text-white"
               @click="emit('close')"
             >
-              看原套图
+              <span>进原套图</span>
               <ExternalLink class="h-3 w-3" />
             </RouterLink>
+
+            <RouterLink
+              v-if="isCrossAlbumGallery && effectiveCoserId && effectiveCoserName"
+              :to="`/cosers/${effectiveCoserId}`"
+              class="hidden shrink-0 items-center gap-1 rounded-md border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:border-accent hover:text-accent sm:inline-flex"
+              @click="emit('close')"
+            >
+              <Users class="h-3 w-3" />
+              <span>{{ effectiveCoserName }}</span>
+            </RouterLink>
           </div>
+
           <div v-if="currentItem" class="flex items-center gap-1.5 text-[11px] text-zinc-400">
             <span class="shrink-0 font-mono text-white">
-              {{ currentIndex + 1 }} / {{ items.length }}
+              {{ pageIndicatorText }}
             </span>
-            <span v-if="currentItem.coserName" class=" hidden truncate text-zinc-300 sm:inline">
-              · {{ currentItem.coserName }}
+            <span v-if="effectiveCoserName" class="truncate text-zinc-300">
+              · {{ effectiveCoserName }}
             </span>
-            <span class="truncate">· {{ currentItem.fileName }}</span>
+            <span class="hidden truncate sm:inline">· {{ currentItem.fileName }}</span>
             <span v-if="currentItem.width && currentItem.height" class="hidden md:inline">
               · {{ currentItem.width }}×{{ currentItem.height }}
             </span>
@@ -924,7 +1100,7 @@ onBeforeUnmount(() => {
               : 'border-white/15 bg-white/10 text-zinc-200 hover:bg-white/20'
           "
           title="收藏/取消收藏当前单图或视频 (S / F)"
-          @click="handleToggleFavorite"
+          @click="handleToggleFavorite()"
         >
           <Heart class="h-3.5 w-3.5" :class="{ 'fill-current text-rose-400': currentItem.isFavorite }" />
           <span class="hidden sm:inline">{{ currentItem.isFavorite ? '已精选' : '精选' }}</span>
@@ -933,7 +1109,7 @@ onBeforeUnmount(() => {
         <button
           v-if="effectiveAlbumId"
           type="button"
-          class="hidden items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/15 hover:text-white md:inline-flex"
+          class="hidden items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/15 hover:text-white lg:inline-flex"
           title="将当前画面设为套图封面"
           @click="handleSetAlbumCover"
         >
@@ -944,7 +1120,7 @@ onBeforeUnmount(() => {
         <button
           v-if="effectiveCoserId"
           type="button"
-          class="hidden items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/15 hover:text-white lg:inline-flex"
+          class="hidden items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/15 hover:text-white xl:inline-flex"
           title="将当前画面设为 Coser 头像"
           @click="handleSetCoserAvatar"
         >
@@ -965,6 +1141,22 @@ onBeforeUnmount(() => {
 
         <!-- 图片专属工具 -->
         <template v-if="currentItem.mediaType === 'image'">
+          <!-- 桌面宽屏双页画册并排开关 (P) -->
+          <button
+            type="button"
+            class="hidden items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition md:inline-flex"
+            :class="
+              dualPageMode
+                ? 'border-accent bg-accent/20 text-accent'
+                : 'border-white/15 bg-white/5 text-zinc-300 hover:bg-white/15'
+            "
+            title="切换双页画册并排模式 (快捷键 P：相邻竖图并排，横图独占单屏)"
+            @click="toggleDualPageMode"
+          >
+            <BookOpen class="h-3.5 w-3.5" />
+            <span>{{ dualPageMode ? '双页' : '单页' }}</span>
+          </button>
+
           <button
             type="button"
             class="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
@@ -1006,20 +1198,30 @@ onBeforeUnmount(() => {
             <RotateCcw class="h-4 w-4" />
           </button>
 
-          <button
-            type="button"
-            class="rounded-xl p-2 transition"
-            :class="
-              slideshowPlaying
-                ? 'bg-accent text-white'
-                : 'bg-white/10 text-zinc-300 hover:bg-white/20 hover:text-white'
-            "
-            title="幻灯片自动播放 (Space)"
-            @click="toggleSlideshow"
-          >
-            <Pause v-if="slideshowPlaying" class="h-4 w-4" />
-            <Play v-else class="h-4 w-4" />
-          </button>
+          <div class="inline-flex items-center overflow-hidden rounded-xl border border-white/15 bg-white/10">
+            <button
+              type="button"
+              class="p-2 transition"
+              :class="
+                slideshowPlaying
+                  ? 'bg-accent text-white'
+                  : 'text-zinc-300 hover:bg-white/15 hover:text-white'
+              "
+              title="幻灯片自动播放 (Space)"
+              @click="toggleSlideshow"
+            >
+              <Pause v-if="slideshowPlaying" class="h-4 w-4" />
+              <Play v-else class="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              class="hidden border-l border-white/10 px-2 py-1.5 font-mono text-[11px] text-zinc-300 transition hover:bg-white/15 hover:text-white sm:inline-block"
+              title="点击切换幻灯片播放间隔 (3s / 5s / 8s)"
+              @click="cycleSlideshowSpeed"
+            >
+              {{ slideshowSec }}s
+            </button>
+          </div>
         </template>
 
         <!-- 视频专属工具 -->
@@ -1075,7 +1277,7 @@ onBeforeUnmount(() => {
       @touchcancel="onTouchEnd"
     >
       <button
-        v-if="currentIndex > 0"
+        v-if="prevStepIndex !== null"
         type="button"
         class="absolute left-3 z-20 hidden rounded-full bg-black/60 p-3 text-zinc-200 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-accent hover:text-white md:inline-flex"
         @click.stop="prev"
@@ -1084,7 +1286,7 @@ onBeforeUnmount(() => {
       </button>
 
       <button
-        v-if="currentIndex < items.length - 1"
+        v-if="nextStepIndex !== null"
         type="button"
         class="absolute right-3 z-20 hidden rounded-full bg-black/60 p-3 text-zinc-200 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-accent hover:text-white md:inline-flex"
         @click.stop="next"
@@ -1106,32 +1308,94 @@ onBeforeUnmount(() => {
       >
         <div
           v-for="slide in virtualSlides"
-          :key="`slide-${slide.index}-${slide.item.id}`"
+          :key="`slide-${slide.index}-${slide.item.id}-${slide.secondaryItem?.id ?? 'single'}`"
           class="absolute inset-0 flex items-center justify-center overflow-hidden"
           :style="{
             transform: `translate3d(${slide.offset * slideStride}px, 0, 0)`,
           }"
         >
-          <!-- 图片槽位（含前后预解码驻留面板） -->
-          <template v-if="slide.item.mediaType === 'image'">
+          <!-- 模式 A：双页画册并排跨页（左页贴右中缝 + 右页贴左中缝） -->
+          <template v-if="slide.item.mediaType === 'image' && slide.secondaryItem">
+            <div class="flex h-full w-full items-center justify-center gap-2 px-4">
+              <!-- 左页 -->
+              <div class="relative flex h-full min-w-0 flex-1 items-center justify-end">
+                <div
+                  v-if="!isMediaLoaded(slide.item, slide.offset === 0)"
+                  class="pointer-events-none absolute inset-0 flex items-center justify-center"
+                >
+                  <RefreshCw class="h-6 w-6 animate-spin text-zinc-500" />
+                </div>
+                <img
+                  :src="mediaImageSrc(slide.item, slide.offset === 0)"
+                  :alt="slide.item.fileName"
+                  decoding="async"
+                  draggable="false"
+                  class="max-h-full max-w-full rounded-l-sm object-contain transition-opacity duration-150"
+                  :class="isMediaLoaded(slide.item, slide.offset === 0) ? 'opacity-100' : 'opacity-45'"
+                  @load="markMediaLoaded(slide.item, slide.offset === 0)"
+                />
+              </div>
+
+              <!-- 右页 -->
+              <div class="relative flex h-full min-w-0 flex-1 items-center justify-start">
+                <div
+                  v-if="!isMediaLoaded(slide.secondaryItem, slide.offset === 0)"
+                  class="pointer-events-none absolute inset-0 flex items-center justify-center"
+                >
+                  <RefreshCw class="h-6 w-6 animate-spin text-zinc-500" />
+                </div>
+                <img
+                  :src="mediaImageSrc(slide.secondaryItem, slide.offset === 0)"
+                  :alt="slide.secondaryItem.fileName"
+                  decoding="async"
+                  draggable="false"
+                  class="max-h-full max-w-full rounded-r-sm object-contain transition-opacity duration-150"
+                  :class="
+                    isMediaLoaded(slide.secondaryItem, slide.offset === 0)
+                      ? 'opacity-100'
+                      : 'opacity-45'
+                  "
+                  @load="markMediaLoaded(slide.secondaryItem, slide.offset === 0)"
+                />
+                <button
+                  v-if="slide.offset === 0 && showControls"
+                  type="button"
+                  class="absolute bottom-3 left-3 rounded-lg p-1.5 backdrop-blur-md transition"
+                  :class="
+                    slide.secondaryItem.isFavorite
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-black/60 text-zinc-200 hover:bg-rose-500 hover:text-white'
+                  "
+                  title="精选右页图片"
+                  @click.stop="handleToggleFavorite(slide.secondaryItem)"
+                >
+                  <Heart
+                    class="h-3.5 w-3.5"
+                    :class="{ 'fill-current': slide.secondaryItem.isFavorite }"
+                  />
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <!-- 模式 B：常规单张图片槽位（含前后预解码驻留面板） -->
+          <template v-else-if="slide.item.mediaType === 'image'">
             <div
-              v-if="!isSlideLoaded(slide)"
+              v-if="!isMediaLoaded(slide.item, slide.offset === 0)"
               class="pointer-events-none absolute inset-0 flex items-center justify-center"
             >
               <RefreshCw class="h-7 w-7 animate-spin text-zinc-400" />
             </div>
 
             <img
-              :src="slideImageSrc(slide)"
+              :src="mediaImageSrc(slide.item, slide.offset === 0)"
               :alt="slide.item.fileName"
               decoding="async"
               draggable="false"
               class="max-h-full max-w-full object-contain will-change-transform"
               :class="[
-                isSlideLoaded(slide) ? 'opacity-100' : 'opacity-45',
-                slide.offset === 0 && scale > 1
-                  ? 'cursor-grab active:cursor-grabbing'
-                  : 'cursor-grab active:cursor-grabbing',
+                isMediaLoaded(slide.item, slide.offset === 0) ? 'opacity-100' : 'opacity-45',
+                'cursor-grab active:cursor-grabbing',
               ]"
               :style="
                 slide.offset === 0
@@ -1145,12 +1409,12 @@ onBeforeUnmount(() => {
                       transition: 'opacity 120ms ease',
                     }
               "
-              @load="markSlideLoaded(slide)"
+              @load="markMediaLoaded(slide.item, slide.offset === 0)"
               @dblclick.stop="slide.offset === 0 && toggleDoubleZoom()"
             />
           </template>
 
-          <!-- 视频槽位：仅当前激活面板挂载真实播放器，相邻槽位渲染海报预览图以支持丝滑滑入 -->
+          <!-- 模式 C：视频槽位（仅当前激活面板挂载真实播放器，相邻槽位渲染海报预览图以支持丝滑滑入） -->
           <template v-else-if="slide.item.mediaType === 'video'">
             <div
               v-if="slide.offset === 0"
@@ -1202,6 +1466,39 @@ onBeforeUnmount(() => {
           </template>
         </div>
       </div>
+
+      <!-- 末页无缝衔接浮层胶囊：翻到最后一张时自动浮现，一键连看下一期或随机下一套 -->
+      <div
+        v-if="allowSwitchWebtoon && isAtLastScreen && showControls"
+        class=" absolute bottom-3 right-3 z-30 flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-2 rounded-2xl border border-white/15 bg-zinc-950/90 p-2.5 shadow-2xl backdrop-blur-md sm:bottom-4 sm:right-5"
+        @click.stop
+        @mousedown.stop
+        @touchstart.stop
+      >
+        <span class="px-1 text-[11px] text-zinc-400">本套已至末页</span>
+
+        <button
+          v-if="nextAlbum"
+          type="button"
+          class="inline-flex max-w-[15rem] items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-white shadow-lg shadow-accent/25 transition hover:bg-accent-hover sm:max-w-xs"
+          @click="emit('navigateAlbum', nextAlbum.id)"
+        >
+          <span class="truncate">
+            连看下一期：{{ nextAlbum.issueCode ? `${nextAlbum.issueCode} ` : '' }}{{ nextAlbum.themeTitle }}
+          </span>
+          <ArrowRight class="h-3.5 w-3.5 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-amber-400/60 hover:text-amber-300"
+          title="随机抽取一套未读作品继续灯箱欣赏"
+          @click="emit('randomNextAlbum')"
+        >
+          <Dices class="h-3.5 w-3.5 text-amber-400" />
+          <span>随机下一套</span>
+        </button>
+      </div>
     </div>
 
     <!-- 底部控制与缩略图胶片容器：统一包裹 pb-safe-reader 避开 iPhone 底部导航条与手势热区 -->
@@ -1216,21 +1513,43 @@ onBeforeUnmount(() => {
       @touchmove.stop
       @touchend.stop
     >
-      <!-- 移动端设封面/头像与退出快捷条（仅小屏显示） -->
+      <!-- 移动端快捷操作条（小屏专属：跨套图模式下提供进套图/进Coser；套图模式下提供设封面/设头像） -->
       <div
         v-if="currentItem"
         class="flex items-center justify-between gap-2 border-b border-white/5 px-3 py-1.5 text-[11px] text-zinc-300 md:hidden"
       >
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 font-medium text-zinc-100 active:bg-white/20"
+          class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 font-medium text-zinc-100 active:bg-white/20"
           @click="emit('close')"
         >
           <ArrowLeft class="h-3 w-3" />
           退出大图
         </button>
 
-        <div class="flex items-center gap-2">
+        <div v-if="isCrossAlbumGallery" class="flex min-w-0 items-center gap-1.5">
+          <RouterLink
+            v-if="effectiveCoserId && effectiveCoserName"
+            :to="`/cosers/${effectiveCoserId}`"
+            class="inline-flex max-w-[8.5rem] items-center gap-1 truncate rounded-lg bg-white/10 px-2.5 py-1 text-zinc-200 active:bg-white/20"
+            @click="emit('close')"
+          >
+            <Users class="h-3 w-3 shrink-0" />
+            <span class="truncate">{{ effectiveCoserName }}</span>
+          </RouterLink>
+
+          <RouterLink
+            v-if="currentItem.albumId"
+            :to="`/albums/${currentItem.albumId}`"
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent/25 px-2.5 py-1 font-medium text-accent active:bg-accent active:text-white"
+            @click="emit('close')"
+          >
+            <span>查看全套</span>
+            <ExternalLink class="h-3 w-3" />
+          </RouterLink>
+        </div>
+
+        <div v-else class="flex items-center gap-2">
           <button
             v-if="effectiveAlbumId"
             type="button"
@@ -1266,7 +1585,7 @@ onBeforeUnmount(() => {
           type="button"
           class="relative h-14 w-11 shrink-0 overflow-hidden rounded-lg border-2 transition"
           :class="
-            idx === currentIndex
+            isFilmstripActive(idx)
               ? 'border-accent ring-2 ring-accent/40'
               : 'border-transparent opacity-55 hover:opacity-90'
           "

@@ -408,7 +408,71 @@ ORDER BY COALESCE(sec.sort_order, 0) ASC, m.sort_key ASC, m.id ASC`, albumID)
 		}
 		d.MediaItems = append(d.MediaItems, m)
 	}
-	return d, mediaRows.Err()
+	if err := mediaRows.Err(); err != nil {
+		return d, err
+	}
+
+	if prev, next, adjErr := s.lookupAdjacentAlbums(ctx, d.CoserID, d.ID); adjErr == nil {
+		d.PrevAlbum = prev
+		d.NextAlbum = next
+	}
+	return d, nil
+}
+
+// ResolveAdjacentAlbums 在已按期号自然序排好序的同 Coser 套图切片中定位当前套图的前后相邻作品
+func ResolveAdjacentAlbums(siblings []AdjacentAlbumSummary, currentAlbumID int64) (prev *AdjacentAlbumSummary, next *AdjacentAlbumSummary) {
+	for i := range siblings {
+		if siblings[i].ID == currentAlbumID {
+			if i > 0 {
+				p := siblings[i-1]
+				prev = &p
+			}
+			if i+1 < len(siblings) {
+				n := siblings[i+1]
+				next = &n
+			}
+			return prev, next
+		}
+	}
+	return nil, nil
+}
+
+func (s *Store) lookupAdjacentAlbums(ctx context.Context, coserID int64, currentAlbumID int64) (*AdjacentAlbumSummary, *AdjacentAlbumSummary, error) {
+	if coserID <= 0 || currentAlbumID <= 0 {
+		return nil, nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT id, issue_code, theme_title, cover_media_id, image_count, video_count, read_status
+FROM albums
+WHERE coser_id = $1
+ORDER BY issue_code ASC, raw_dir_name ASC, id ASC`, coserID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	siblings := make([]AdjacentAlbumSummary, 0, 16)
+	for rows.Next() {
+		var item AdjacentAlbumSummary
+		if err := rows.Scan(
+			&item.ID,
+			&item.IssueCode,
+			&item.ThemeTitle,
+			&item.CoverMediaID,
+			&item.ImageCount,
+			&item.VideoCount,
+			&item.ReadStatus,
+		); err != nil {
+			return nil, nil, err
+		}
+		siblings = append(siblings, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	prev, next := ResolveAdjacentAlbums(siblings, currentAlbumID)
+	return prev, next, nil
 }
 
 // GetMediaByID 按主键查询单个媒体文件信息
