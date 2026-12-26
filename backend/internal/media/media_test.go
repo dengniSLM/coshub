@@ -137,3 +137,125 @@ func TestProcessorVideoProbeAndPoster(t *testing.T) {
 		t.Fatalf("视频探测结果不符合预期: %+v", upd)
 	}
 }
+
+func TestShouldTranscodeVideoRules(t *testing.T) {
+	cases := []struct {
+		name     string
+		ext      string
+		vCodec   string
+		vTag     string
+		pixFmt   string
+		aCodec   string
+		expected bool
+	}{
+		{"标准 H.264 + AAC MP4", "mp4", "h264", "avc1", "yuv420p", "aac", false},
+		{"Apple 兼容 hvc1 HEVC MP4", "mp4", "hevc", "hvc1", "yuv420p10le", "aac", false},
+		{"Apple 不兼容 hev1 HEVC MP4", "mp4", "hevc", "hev1", "yuv420p", "aac", true},
+		{"10-bit H.264 需重编", "mp4", "h264", "avc1", "yuv420p10le", "aac", true},
+		{"MTS 容器 H.264 + AC3 需重封装", "mts", "h264", "hdpr", "yuv420p", "ac3", true},
+		{"MP4 内嵌 PCM 音轨需重封装音频", "mp4", "h264", "avc1", "yuv420p", "pcm_s16le", true},
+		{"MOV 内嵌 PCM 音轨原生兼容", "mov", "h264", "avc1", "yuv420p", "pcm_s16le", false},
+		{"MPEG-4 Part 2 老 MP4 需转码", "mp4", "mpeg4", "mp4v", "yuv420p", "aac", true},
+		{"WMV3 需转码", "wmv", "wmv3", "wmv3", "yuv420p", "wmav2", true},
+	}
+
+	for _, tc := range cases {
+		got := shouldTranscodeVideo(tc.ext, tc.vCodec, tc.vTag, tc.pixFmt, tc.aCodec)
+		if got != tc.expected {
+			t.Errorf("[%s] shouldTranscodeVideo=%v, 期望 %v", tc.name, got, tc.expected)
+		}
+	}
+}
+
+func TestCompatVideoRemuxMTSAndTranscodeAVI(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("当前测试环境无 ffmpeg，跳过兼容视频重封装与转码测试")
+	}
+
+	mediaRoot := t.TempDir()
+	cacheRoot := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	proc := NewProcessor(mediaRoot, cacheRoot, "", logger)
+
+	// 1. 构造复刻真实故障案例的 .MTS 视频（H.264 视频 + AC-3 音频）
+	mtsRel := "097少女映画/少女映画 NO.040 时崎狂三 圣诞SM [121P-535.09 MB]/SP.MTS"
+	mtsAbs := filepath.Join(mediaRoot, filepath.FromSlash(mtsRel))
+	if err := os.MkdirAll(filepath.Dir(mtsAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	genMTS := exec.Command("ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=crimson:s=640x360:d=1.2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1.2",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p",
+		"-c:a", "ac3", "-b:a", "192k",
+		"-f", "mpegts", "-y", mtsAbs,
+	)
+	if out, err := genMTS.CombinedOutput(); err != nil {
+		t.Fatalf("生成测试 MTS 失败: %v (%s)", err, string(out))
+	}
+
+	probeMTS, err := proc.ProbeVideo(context.Background(), mtsAbs, "mts")
+	if err != nil {
+		t.Fatalf("ProbeVideo MTS 失败: %v", err)
+	}
+	if !probeMTS.NeedsTranscode || probeMTS.VideoCodec != "h264" || probeMTS.AudioCodec != "ac3" {
+		t.Fatalf("MTS 探测元数据不符: %+v", probeMTS)
+	}
+
+	mtsItem := store.MediaItem{
+		ID:          106907,
+		RelPath:     mtsRel,
+		FileName:    "SP.MTS",
+		Ext:         "mts",
+		MediaType:   "video",
+		DurationSec: probeMTS.DurationSec,
+	}
+
+	compatMTSAbs, err := proc.EnsureCompatVideo(context.Background(), mtsItem, CompatModeAuto)
+	if err != nil {
+		t.Fatalf("EnsureCompatVideo MTS 无损重封装失败: %v", err)
+	}
+	outProbeMTS, err := proc.ProbeVideo(context.Background(), compatMTSAbs, "mp4")
+	if err != nil {
+		t.Fatalf("探测重封装后 MP4 失败: %v", err)
+	}
+	if outProbeMTS.NeedsTranscode || outProbeMTS.VideoCodec != "h264" || outProbeMTS.AudioCodec != "aac" {
+		t.Fatalf("重封装后 MP4 应为浏览器原生直出兼容 (h264+aac): %+v", outProbeMTS)
+	}
+
+	// 2. 构造老编码 .AVI (mpeg4 视频 + mp3 音频)，验证自动降级重编码为 H.264 + AAC 标准 MP4
+	aviRel := "037Fantasy Factory小丁/Fox miko_/MIKO1080.avi"
+	aviAbs := filepath.Join(mediaRoot, filepath.FromSlash(aviRel))
+	if err := os.MkdirAll(filepath.Dir(aviAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	genAVI := exec.Command("ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=seagreen:s=320x240:d=1.0",
+		"-c:v", "mpeg4", "-pix_fmt", "yuv420p",
+		"-y", aviAbs,
+	)
+	if out, err := genAVI.CombinedOutput(); err != nil {
+		t.Fatalf("生成测试 AVI 失败: %v (%s)", err, string(out))
+	}
+
+	aviItem := store.MediaItem{
+		ID:        106908,
+		RelPath:   aviRel,
+		FileName:  "MIKO1080.avi",
+		Ext:       "avi",
+		MediaType: "video",
+	}
+	compatAVIAbs, err := proc.EnsureCompatVideo(context.Background(), aviItem, CompatModeAuto)
+	if err != nil {
+		t.Fatalf("EnsureCompatVideo AVI 转码失败: %v", err)
+	}
+	outProbeAVI, err := proc.ProbeVideo(context.Background(), compatAVIAbs, "mp4")
+	if err != nil {
+		t.Fatalf("探测转码后 AVI->MP4 失败: %v", err)
+	}
+	if outProbeAVI.NeedsTranscode || outProbeAVI.VideoCodec != "h264" {
+		t.Fatalf("AVI 转码后应产出标准 h264 MP4: %+v", outProbeAVI)
+	}
+}

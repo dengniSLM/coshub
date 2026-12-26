@@ -140,6 +140,7 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 		apiRouter.Get("/media/{id}/preview", srv.handleMediaPreview)
 		apiRouter.Get("/media/{id}/original", srv.handleMediaOriginal)
 		apiRouter.Get("/media/{id}/stream", srv.handleMediaStream)
+		apiRouter.Post("/media/{id}/stream/prepare", srv.handlePrepareMediaStream)
 		apiRouter.Get("/media/{id}/exif", srv.handleMediaExif)
 		apiRouter.Get("/media/{id}/similar", srv.handleFindSimilarMedia)
 		apiRouter.Post("/media/{id}/favorite", srv.handleToggleMediaFavorite)

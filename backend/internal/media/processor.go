@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/dengniSLM/coshub/backend/internal/store"
 	"golang.org/x/image/draw"
@@ -25,7 +26,7 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Processor 负责图片双级衍生图生成（L1 缩略图 / L2 阅读预览图）、视频探测抽帧与路径安全校验
+// Processor 负责图片双级衍生图生成（L1 缩略图 / L2 阅读预览图）、视频探测抽帧、兼容 MP4 构建与路径安全校验
 type Processor struct {
 	mediaRoot   string
 	cacheRoot   string
@@ -33,6 +34,7 @@ type Processor struct {
 	logger      *slog.Logger
 	sfThumb     singleflight.Group
 	sfPreview   singleflight.Group
+	videoJobs   sync.Map
 	hasVips     bool
 	hasFFmpeg   bool
 	hasFFprobe  bool
@@ -44,7 +46,10 @@ type VideoProbeInfo struct {
 	Height         int
 	DurationSec    float64
 	VideoCodec     string
+	VideoCodecTag  string
+	PixFmt         string
 	AudioCodec     string
+	AudioChannels  int
 	NeedsTranscode bool
 }
 
@@ -306,11 +311,14 @@ func (p *Processor) ProbeVideo(ctx context.Context, srcAbs, ext string) (VideoPr
 
 	var parsed struct {
 		Streams []struct {
-			CodecType string            `json:"codec_type"`
-			CodecName string            `json:"codec_name"`
-			Width     int               `json:"width"`
-			Height    int               `json:"height"`
-			Tags      map[string]string `json:"tags"`
+			CodecType      string            `json:"codec_type"`
+			CodecName      string            `json:"codec_name"`
+			CodecTagString string            `json:"codec_tag_string"`
+			PixFmt         string            `json:"pix_fmt"`
+			Width          int               `json:"width"`
+			Height         int               `json:"height"`
+			Channels       int               `json:"channels"`
+			Tags           map[string]string `json:"tags"`
 		} `json:"streams"`
 		Format struct {
 			Duration string `json:"duration"`
@@ -330,6 +338,8 @@ func (p *Processor) ProbeVideo(ctx context.Context, srcAbs, ext string) (VideoPr
 		case "video":
 			if info.VideoCodec == "" {
 				info.VideoCodec = strings.ToLower(st.CodecName)
+				info.VideoCodecTag = strings.ToLower(st.CodecTagString)
+				info.PixFmt = strings.ToLower(st.PixFmt)
 				info.Width = st.Width
 				info.Height = st.Height
 				if rot := st.Tags["rotate"]; rot == "90" || rot == "270" || rot == "-90" {
@@ -339,29 +349,60 @@ func (p *Processor) ProbeVideo(ctx context.Context, srcAbs, ext string) (VideoPr
 		case "audio":
 			if info.AudioCodec == "" {
 				info.AudioCodec = strings.ToLower(st.CodecName)
+				info.AudioChannels = st.Channels
 			}
 		}
 	}
 
-	info.NeedsTranscode = shouldTranscodeVideo(ext, info.VideoCodec)
+	info.NeedsTranscode = shouldTranscodeVideo(ext, info.VideoCodec, info.VideoCodecTag, info.PixFmt, info.AudioCodec)
 	return info, nil
 }
 
-func shouldTranscodeVideo(ext, videoCodec string) bool {
-	if isLikelyTranscodeExt(ext) {
+func shouldTranscodeVideo(ext, videoCodec, videoCodecTag, pixFmt, audioCodec string) bool {
+	lowerExt := strings.ToLower(strings.TrimSpace(ext))
+	if isLikelyTranscodeExt(lowerExt) {
 		return true
 	}
+
 	switch videoCodec {
-	case "h264", "vp8", "vp9", "av1":
-		return false
+	case "h264":
+		if !is8Bit420PixFmt(pixFmt) {
+			return true
+		}
 	case "hevc", "h265":
-		// 现代 Safari / iOS / Edge / Chrome 107+ 均已支持硬件 HEVC 解码，默认直出，前端播放失败可加 ?transcode=1 兜底
-		return false
-	case "":
-		return false
+		if !isAppleCompatibleHEVCPixFmt(pixFmt) {
+			return true
+		}
+		// Apple iOS / macOS Safari 要求 MP4/MOV 容器内的 HEVC Sample Entry 必须为 hvc1/dvh1，hev1 会导致黑屏报错
+		if (lowerExt == "mp4" || lowerExt == "mov" || lowerExt == "m4v") &&
+			videoCodecTag != "" && videoCodecTag != "hvc1" && videoCodecTag != "dvh1" {
+			return true
+		}
+	case "vp8":
+		if lowerExt == "webm" {
+			return true
+		}
+	case "vp9", "av1", "":
+		// 现代浏览器原生支持
 	default:
 		return true
 	}
+
+	// 检查容器内的音频编码跨平台兼容性（如 MP4 内嵌 AC3/PCM/ADPCM 在 Safari 或 Chrome 会无声或解码报错）
+	if audioCodec != "" {
+		switch audioCodec {
+		case "aac", "mp3", "opus", "alac", "flac":
+			// 跨平台浏览器广泛支持
+		case "pcm_s16le", "pcm_s24le", "pcm_s16be":
+			if lowerExt != "mov" {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+
+	return false
 }
 
 func isLikelyTranscodeExt(ext string) bool {

@@ -45,8 +45,10 @@ func (s *Server) handlePruneCache(w http.ResponseWriter, req *http.Request) {
 		res = s.media.CleanOrphanCacheFiles(validPaths)
 	case "previews_lru":
 		res = s.media.PrunePreviewCacheLRU(body.MaxKeepBytes)
+	case "videos_lru":
+		res = s.media.PruneVideoCacheLRU(body.MaxKeepBytes)
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "不支持的缓存清理模式 (可选: orphans | previews_lru)"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "不支持的缓存清理模式 (可选: orphans | previews_lru | videos_lru)"})
 		return
 	}
 

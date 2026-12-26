@@ -203,7 +203,12 @@ const cacheThumbSharePct = computed(() => {
 
 const cachePreviewSharePct = computed(() => {
   if (!cacheUsage.value || cacheUsage.value.totalBytes <= 0) return 0
-  return Math.max(0, 100 - cacheThumbSharePct.value)
+  return Math.round((cacheUsage.value.previewBytes / cacheUsage.value.totalBytes) * 100)
+})
+
+const cacheVideoSharePct = computed(() => {
+  if (!cacheUsage.value || cacheUsage.value.totalBytes <= 0) return 0
+  return Math.max(0, 100 - cacheThumbSharePct.value - cachePreviewSharePct.value)
 })
 
 const filteredIntegrityItems = computed(() => {
@@ -486,7 +491,10 @@ async function loadCacheUsage() {
   }
 }
 
-async function handlePruneCache(mode: 'orphans' | 'previews_lru', maxKeepBytes?: number) {
+async function handlePruneCache(
+  mode: 'orphans' | 'previews_lru' | 'videos_lru',
+  maxKeepBytes?: number,
+) {
   pruningCache.value = true
   try {
     const res = await pruneCache({ mode, maxKeepBytes })
@@ -494,6 +502,10 @@ async function handlePruneCache(mode: 'orphans' | 'previews_lru', maxKeepBytes?:
     if (mode === 'orphans') {
       showBanner(
         `孤儿缓存巡检完成：共清理 ${res.deletedFiles} 个失效衍生文件，释放 ${formatBytes(res.freedBytes)}`,
+      )
+    } else if (mode === 'videos_lru') {
+      showBanner(
+        `兼容视频缓存清理完成：共清理 ${res.deletedFiles} 个衍生 MP4 文件，释放 ${formatBytes(res.freedBytes)}`,
       )
     } else {
       showBanner(
@@ -1431,14 +1443,14 @@ onBeforeUnmount(() => {
         </div>
 
         <template v-else-if="cacheUsage">
-          <div class="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div class="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div class="rounded-xl border border-canvas-border bg-canvas-elevated p-4">
               <div class="text-xs text-zinc-400">缓存总占用</div>
               <div class="mt-1.5 text-2xl font-bold text-white">
                 {{ formatBytes(cacheUsage.totalBytes) }}
               </div>
               <div class="mt-1 text-xs text-zinc-500">
-                共 {{ cacheUsage.totalFiles.toLocaleString() }} 个衍生 WebP 文件
+                共 {{ cacheUsage.totalFiles.toLocaleString() }} 个衍生缓存文件
               </div>
             </div>
 
@@ -1451,7 +1463,7 @@ onBeforeUnmount(() => {
                 {{ formatBytes(cacheUsage.thumbBytes) }}
               </div>
               <div class="mt-1 text-xs text-zinc-400">
-                {{ cacheUsage.thumbFiles.toLocaleString() }} 个 480px WebP · 保障瀑布流秒开
+                {{ cacheUsage.thumbFiles.toLocaleString() }} 个 WebP · 保障瀑布流秒开
               </div>
             </div>
 
@@ -1464,12 +1476,34 @@ onBeforeUnmount(() => {
                 {{ formatBytes(cacheUsage.previewBytes) }}
               </div>
               <div class="mt-1 text-xs text-zinc-400">
-                {{ cacheUsage.previewFiles.toLocaleString() }} 个 1920px WebP · 按需生成可随时裁剪
+                {{ cacheUsage.previewFiles.toLocaleString() }} 个 WebP · 按需生成可随时裁剪
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-medium text-emerald-300">兼容视频流缓存 (videos/)</span>
+                <span class="font-mono text-emerald-200">{{ cacheVideoSharePct }}%</span>
+              </div>
+              <div class="mt-1.5 text-2xl font-bold text-white">
+                {{ formatBytes(cacheUsage.videoBytes || 0) }}
+              </div>
+              <div class="mt-1 flex items-center justify-between gap-2 text-xs text-zinc-400">
+                <span>{{ (cacheUsage.videoFiles || 0).toLocaleString() }} 个 MP4</span>
+                <button
+                  v-if="(cacheUsage.videoFiles || 0) > 0"
+                  type="button"
+                  :disabled="pruningCache"
+                  class="text-[11px] font-medium text-emerald-300 underline hover:text-emerald-200 disabled:opacity-50"
+                  @click="handlePruneCache('videos_lru', 0)"
+                >
+                  清空视频缓存
+                </button>
               </div>
             </div>
           </div>
 
-          <!-- 占比双色条 -->
+          <!-- 占比三色条 -->
           <div class="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-zinc-800">
             <div class="flex h-full w-full">
               <div
@@ -1479,6 +1513,10 @@ onBeforeUnmount(() => {
               <div
                 class="h-full bg-amber-400 transition-all duration-500"
                 :style="{ width: `${cachePreviewSharePct}%` }"
+              />
+              <div
+                class="h-full bg-emerald-400 transition-all duration-500"
+                :style="{ width: `${cacheVideoSharePct}%` }"
               />
             </div>
           </div>

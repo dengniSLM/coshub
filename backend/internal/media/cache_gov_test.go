@@ -82,4 +82,31 @@ func TestCacheUsageLRUPruneAndOrphanClean(t *testing.T) {
 	if _, err := os.Stat(validThumb); err != nil {
 		t.Fatalf("L1 缩略图不应受 L2 LRU 瘦身影响")
 	}
+
+	// 3. 验证 videos/ 兼容视频缓存统计、孤儿清理与独立 LRU 回收
+	validVidRel := "097少女映画/NO.040/SP.MTS"
+	validVidCache := filepath.Join(cacheRoot, filepath.FromSlash(CompatVideoCacheRelPath(validVidRel, CompatModeAuto)))
+	orphanVidCache := filepath.Join(cacheRoot, "videos", "aa", "bb", "orphanvideo.mp4")
+	for _, p := range []string{validVidCache, orphanVidCache} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(validVidCache, make([]byte, 1024), 0o644)
+	_ = os.WriteFile(orphanVidCache, make([]byte, 2048), 0o644)
+
+	usageWithVid := proc.InspectCacheUsage()
+	if usageWithVid.VideoFiles != 2 || usageWithVid.VideoBytes != 3072 {
+		t.Fatalf("兼容视频缓存统计不符: %+v", usageWithVid)
+	}
+
+	vidOrphanRes := proc.CleanOrphanCacheFiles([]string{validRel, newPreviewRel, validVidRel})
+	if vidOrphanRes.DeletedFiles != 1 || vidOrphanRes.FreedBytes != 2048 {
+		t.Fatalf("孤儿视频缓存清理结果不符: %+v", vidOrphanRes)
+	}
+
+	vidClearRes := proc.PruneVideoCacheLRU(0)
+	if vidClearRes.DeletedFiles != 1 || vidClearRes.FreedBytes != 1024 || vidClearRes.UsageAfter.VideoFiles != 0 {
+		t.Fatalf("清空兼容视频缓存结果不符: %+v", vidClearRes)
+	}
 }

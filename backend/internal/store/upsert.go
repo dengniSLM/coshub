@@ -353,13 +353,19 @@ SET
     needs_transcode = $8,
     thumb_rel_path  = $9,
     thumb_status    = $10,
-    dhash           = CASE WHEN $11 <> 0 THEN $11 ELSE dhash END
+    dhash           = CASE WHEN $11::bigint <> 0 THEN $11::bigint ELSE dhash END
 WHERE id = $1;`
 	_, err := s.pool.Exec(ctx, q,
 		upd.MediaID, upd.Width, upd.Height, upd.DominantColor,
 		upd.DurationSec, upd.VideoCodec, upd.AudioCodec,
 		upd.NeedsTranscode, upd.ThumbRelPath, upd.ThumbStatus, upd.DHash,
 	)
+	return err
+}
+
+// MarkMediaNeedsTranscode 在播放端触发原生解码回退后将该视频持久化标记为需兼容重封装/转码
+func (s *Store) MarkMediaNeedsTranscode(ctx context.Context, mediaID int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE media_items SET needs_transcode = TRUE WHERE id = $1 AND NOT needs_transcode`, mediaID)
 	return err
 }
 

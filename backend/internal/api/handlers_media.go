@@ -1,17 +1,18 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/dengniSLM/coshub/backend/internal/media"
 	"github.com/dengniSLM/coshub/backend/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -113,7 +114,41 @@ func (s *Server) serveOriginalFile(w http.ResponseWriter, req *http.Request, ite
 	http.ServeFile(w, req, srcAbs)
 }
 
-// handleMediaStream 提供视频播放流：原生兼容格式走 HTTP 206 Range 秒播，不兼容格式走 FFmpeg fMP4 流式转码
+// handlePrepareMediaStream 异步构建或查询兼容标准 +faststart MP4 衍生缓存进度（解决 Safari 拒绝 chunked empty_moov 与大文件转码超时问题）
+func (s *Server) handlePrepareMediaStream(w http.ResponseWriter, req *http.Request) {
+	item, ok := s.lookupMediaItem(w, req)
+	if !ok {
+		return
+	}
+	if item.MediaType != "video" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "仅视频媒体支持流准备操作"})
+		return
+	}
+
+	modeRaw := req.URL.Query().Get("mode")
+	if modeRaw == "" && req.URL.Query().Get("transcode") == "h264" {
+		modeRaw = "h264"
+	}
+	mode := media.ParseCompatVideoMode(modeRaw)
+
+	// 若客户端因原生直出解码报错回退触发了兼容构建，顺手持久化标记 needs_transcode 以便下次秒走缓存
+	if !item.NeedsTranscode && req.URL.Query().Get("fallback") == "1" {
+		_ = s.store.MarkMediaNeedsTranscode(req.Context(), item.ID)
+	}
+
+	status, err := s.media.PrepareCompatVideo(item, mode, 320*time.Millisecond)
+	if err != nil && status.Status == "failed" {
+		s.logger.Warn("准备兼容视频流失败", "id", item.ID, "path", item.RelPath, "mode", mode, "error", err)
+		writeJSON(w, http.StatusUnprocessableEntity, status)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+// handleMediaStream 提供视频播放流：
+// 1. 原生兼容格式直接走 HTTP 206 Range 秒播；
+// 2. 非兼容格式（如 .MTS / .WMV / .AVI / hev1 / mpeg4 / AC3）统一构建为带 +faststart 的标准 MP4 衍生缓存并通过 HTTP 206 Range 输出，
+//    完美兼容 iPhone Safari / macOS Safari / Chrome 原生进度条拖拽与倍速播放。
 func (s *Server) handleMediaStream(w http.ResponseWriter, req *http.Request) {
 	item, ok := s.lookupMediaItem(w, req)
 	if !ok {
@@ -124,27 +159,29 @@ func (s *Server) handleMediaStream(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	srcAbs, err := s.media.ResolveMediaAbsPath(item.RelPath)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
+	transcodeParam := strings.TrimSpace(req.URL.Query().Get("transcode"))
+	modeParam := strings.TrimSpace(req.URL.Query().Get("mode"))
+	wantCompat := item.NeedsTranscode || transcodeParam != "" || modeParam != ""
 
-	f, err := os.Open(srcAbs)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "源视频文件不存在"})
-		return
-	}
-	defer f.Close()
+	if !wantCompat {
+		srcAbs, err := s.media.ResolveMediaAbsPath(item.RelPath)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		f, err := os.Open(srcAbs)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "源视频文件不存在"})
+			return
+		}
+		defer f.Close()
 
-	stat, err := f.Stat()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取视频文件状态失败"})
-		return
-	}
+		stat, err := f.Stat()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取视频文件状态失败"})
+			return
+		}
 
-	forceTranscode := req.URL.Query().Get("transcode") == "1"
-	if !item.NeedsTranscode && !forceTranscode {
 		ct := mime.TypeByExtension("." + strings.ToLower(item.Ext))
 		if ct == "" {
 			ct = "video/mp4"
@@ -155,63 +192,36 @@ func (s *Server) handleMediaStream(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// 流式转码为浏览器 100% 兼容的 fragmented MP4 (H.264 + AAC)
-	startSec := 0.0
-	if sv := req.URL.Query().Get("start"); sv != "" {
-		if parsed, err := strconv.ParseFloat(sv, 64); err == nil && parsed > 0 {
-			startSec = parsed
-		}
+	rawMode := modeParam
+	if rawMode == "" && strings.EqualFold(transcodeParam, "h264") {
+		rawMode = "h264"
 	}
+	mode := media.ParseCompatVideoMode(rawMode)
 
-	var args []string
-	args = append(args, "-hide_banner", "-loglevel", "error")
-	if startSec > 0 {
-		args = append(args, "-ss", fmt.Sprintf("%.2f", startSec))
-	}
-
-	if s.media.VAAPIAvailable() {
-		args = append(args,
-			"-hwaccel", "vaapi",
-			"-hwaccel_device", s.cfg.VAAPIDevice,
-			"-hwaccel_output_format", "vaapi",
-			"-i", srcAbs,
-			"-vf", "scale_vaapi=format=nv12",
-			"-c:v", "h264_vaapi",
-			"-qp", "23",
-		)
-	} else {
-		args = append(args,
-			"-i", srcAbs,
-			"-vf", "scale='trunc(iw/2)*2':'trunc(ih/2)*2'",
-			"-c:v", "libx264",
-			"-preset", "veryfast",
-			"-crf", "23",
-			"-pix_fmt", "yuv420p",
-		)
-	}
-
-	args = append(args,
-		"-c:a", "aac",
-		"-b:a", "128k",
-		"-movflags", "frag_keyframe+empty_moov+default_base_moof",
-		"-f", "mp4",
-		"pipe:1",
-	)
-
-	cmd := exec.CommandContext(req.Context(), "ffmpeg", args...)
-	stdout, err := cmd.StdoutPipe()
+	compatAbs, err := s.media.EnsureCompatVideo(req.Context(), item, mode)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "初始化转码流失败"})
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+		s.logger.Warn("构建兼容视频流失败", "id", item.ID, "path", item.RelPath, "mode", mode, "error", err)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "构建兼容视频流失败"})
 		return
 	}
-	if err := cmd.Start(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "启动 FFmpeg 转码失败"})
+
+	cf, err := os.Open(compatAbs)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取兼容视频缓存失败"})
+		return
+	}
+	defer cf.Close()
+
+	cstat, err := cf.Stat()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取兼容视频缓存状态失败"})
 		return
 	}
 
 	w.Header().Set("Content-Type", "video/mp4")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, stdout)
-	_ = cmd.Wait()
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeContent(w, req, filepath.Base(compatAbs), cstat.ModTime(), cf)
 }
