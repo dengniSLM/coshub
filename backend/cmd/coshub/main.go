@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dengniSLM/coshub/backend/internal/ai"
 	"github.com/dengniSLM/coshub/backend/internal/api"
 	"github.com/dengniSLM/coshub/backend/internal/archive"
 	"github.com/dengniSLM/coshub/backend/internal/config"
@@ -55,6 +56,8 @@ func main() {
 	var scanEngine *scanner.Engine
 	var archiveMgr *archive.Manager
 	var maintMgr *maintenance.Manager
+	var aiCoord *ai.Coordinator
+	aiClient := ai.NewWorkerClient(cfg.AIWorkerURL)
 	if cfg.DatabaseURL != "" {
 		initCtx, cancel := context.WithTimeout(appCtx, 15*time.Second)
 		var err error
@@ -82,7 +85,6 @@ func main() {
 		thumbPool.Start(appCtx)
 
 		scanEngine = scanner.NewEngine(cfg.MediaRoot, st, logger)
-		scanEngine.SetAfterScanHook(thumbPool.Wake)
 
 		archiveMgr = archive.NewManager(
 			cfg.MediaRoot,
@@ -93,6 +95,28 @@ func main() {
 			archive.WithMinFreeDiskPercent(cfg.MinFreeDiskPercent),
 		)
 		archiveMgr.Start(appCtx)
+
+		aiCoord = ai.NewCoordinator(
+			st,
+			aiClient,
+			func() bool {
+				return (scanEngine != nil && scanEngine.Status().Running) ||
+					(archiveMgr != nil && archiveMgr.Status().Running)
+			},
+			logger,
+		)
+		warmCtx, warmCancel := context.WithTimeout(appCtx, 25*time.Second)
+		if err := aiCoord.LoadAndWarmup(warmCtx); err != nil {
+			logger.Warn("预热离线 AI 内存向量索引失败", "error", err)
+		}
+		warmCancel()
+		aiCoord.Start(appCtx)
+		thumbPool.SetAfterBatchHook(aiCoord.Wake)
+
+		scanEngine.SetAfterScanHook(func() {
+			thumbPool.Wake()
+			aiCoord.Wake()
+		})
 
 		maintMgr = maintenance.NewManager(
 			st,
@@ -113,6 +137,7 @@ func main() {
 	} else {
 		logger.Warn("未配置 DATABASE_URL，服务以无数据库模式启动")
 		maintMgr = maintenance.NewManager(nil, nil, nil, cfg.CacheRoot, cfg.Version, logger)
+		aiCoord = ai.NewCoordinator(nil, aiClient, nil, logger)
 	}
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
@@ -126,6 +151,7 @@ func main() {
 			logger,
 			api.WithArchiveManager(archiveMgr),
 			api.WithMaintenanceManager(maintMgr),
+			api.WithAICoordinator(aiCoord),
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,

@@ -127,7 +127,7 @@ SELECT
 // FetchRepresentativePendingThumbs [Stage 1 代表帧优先通道]
 // 优先提取每套作品的封面图及均匀抽样的前 5 帧代表图片（仅限已生成 L1 缩略图且尚未向量化的媒体），
 // 让全库 3,399 套作品在数分钟内率先获得完整 AI 视觉标签与套图级以文搜图能力。
-func (s *Store) FetchRepresentativePendingThumbs(ctx context.Context, modelVer int16, limit int) ([]PendingThumbForAI, error) {
+func (s *Store) FetchRepresentativePendingThumbs(ctx context.Context, modelVer int16, limit int, excludeIDs []int64) ([]PendingThumbForAI, error) {
 	if limit <= 0 || limit > 256 {
 		limit = 32
 	}
@@ -161,10 +161,14 @@ SELECT s.media_id, s.album_id, s.thumb_rel_path
 FROM sampled s
 LEFT JOIN media_embeddings me ON me.media_id = s.media_id AND me.model_ver = $1
 WHERE me.media_id IS NULL
+  AND NOT (s.media_id = ANY($3))
 ORDER BY s.is_cover DESC, s.album_id DESC, s.media_id ASC
 LIMIT $2;`
 
-	rows, err := s.pool.Query(ctx, q, modelVer, limit)
+	if excludeIDs == nil {
+		excludeIDs = []int64{}
+	}
+	rows, err := s.pool.Query(ctx, q, modelVer, limit, excludeIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +187,7 @@ LIMIT $2;`
 
 // FetchRemainingPendingThumbs [Stage 2 全量单图巡航通道]
 // 提取其余全部已生成本地 L1 WebP 缩略图但尚未向量化的图片与视频封面帧。
-func (s *Store) FetchRemainingPendingThumbs(ctx context.Context, modelVer int16, limit int) ([]PendingThumbForAI, error) {
+func (s *Store) FetchRemainingPendingThumbs(ctx context.Context, modelVer int16, limit int, excludeIDs []int64) ([]PendingThumbForAI, error) {
 	if limit <= 0 || limit > 256 {
 		limit = 32
 	}
@@ -194,10 +198,14 @@ LEFT JOIN media_embeddings me ON me.media_id = m.id AND me.model_ver = $1
 WHERE m.thumb_status = 1
   AND m.thumb_rel_path <> ''
   AND me.media_id IS NULL
+  AND NOT (m.id = ANY($3))
 ORDER BY CASE WHEN m.media_type = 'image' THEN 0 ELSE 1 END, m.album_id DESC, m.id ASC
 LIMIT $2;`
 
-	rows, err := s.pool.Query(ctx, q, modelVer, limit)
+	if excludeIDs == nil {
+		excludeIDs = []int64{}
+	}
+	rows, err := s.pool.Query(ctx, q, modelVer, limit, excludeIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -521,4 +529,83 @@ func (s *Store) ListAlbumIDsByCoser(ctx context.Context, coserID int64) (map[int
 		out[id] = struct{}{}
 	}
 	return out, rows.Err()
+}
+
+// GetMediaThumbForAI 查询单个媒体的缩略图相对路径与所属套图（供灯箱按需即时补编码相似神图推荐）
+func (s *Store) GetMediaThumbForAI(ctx context.Context, mediaID int64) (PendingThumbForAI, error) {
+	var out PendingThumbForAI
+	var thumbStatus int16
+	err := s.pool.QueryRow(ctx, `
+SELECT id, album_id, thumb_status, thumb_rel_path
+FROM media_items
+WHERE id = $1`, mediaID).Scan(&out.MediaID, &out.AlbumID, &thumbStatus, &out.ThumbRelPath)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return out, ErrNotFound
+		}
+		return out, err
+	}
+	if thumbStatus != 1 || strings.TrimSpace(out.ThumbRelPath) == "" {
+		return out, fmt.Errorf("该媒体的本地缩略图尚未生成就绪")
+	}
+	return out, nil
+}
+
+// FetchEmbeddingsPage 按 media_id 游标分页读取存量量化向量（供免视觉推理全库毫秒级重算标签使用）
+func (s *Store) FetchEmbeddingsPage(
+	ctx context.Context,
+	modelVer int16,
+	afterMediaID int64,
+	limit int,
+) ([]MediaEmbeddingRecord, error) {
+	if limit <= 0 || limit > 512 {
+		limit = 256
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT me.media_id, m.album_id, me.vec_int8
+FROM media_embeddings me
+JOIN media_items m ON m.id = me.media_id
+WHERE me.model_ver = $1 AND me.media_id > $2
+ORDER BY me.media_id ASC
+LIMIT $3`, modelVer, afterMediaID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]MediaEmbeddingRecord, 0, limit)
+	for rows.Next() {
+		var rec MediaEmbeddingRecord
+		var raw []byte
+		if err := rows.Scan(&rec.MediaID, &rec.AlbumID, &raw); err != nil {
+			return nil, err
+		}
+		rec.VecInt8 = make([]byte, len(raw))
+		copy(rec.VecInt8, raw)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// UpdateMediaEmbeddingTopTags 批量回写单图重新分类后的视觉标签（不改动 vec_int8）
+func (s *Store) UpdateMediaEmbeddingTopTags(ctx context.Context, items []MediaEmbeddingRecord) error {
+	if len(items) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	for _, it := range items {
+		tags := it.TopTags
+		if tags == nil {
+			tags = []string{}
+		}
+		batch.Queue(`UPDATE media_embeddings SET top_tags = $2 WHERE media_id = $1`, it.MediaID, tags)
+	}
+	br := s.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for range items {
+		if _, err := br.Exec(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

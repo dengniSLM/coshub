@@ -16,6 +16,18 @@ type WorkerPool struct {
 	workers   int
 	logger    *slog.Logger
 	wakeCh    chan struct{}
+	mu        sync.RWMutex
+	onBatch   func()
+}
+
+// SetAfterBatchHook 注册每批新缩略图落盘完成后的回调（例如即时唤醒离线 AI 向量提取队列）
+func (wp *WorkerPool) SetAfterBatchHook(fn func()) {
+	if wp == nil {
+		return
+	}
+	wp.mu.Lock()
+	wp.onBatch = fn
+	wp.mu.Unlock()
 }
 
 // NewWorkerPool 创建有界后台缩略图生成队列
@@ -124,5 +136,12 @@ func (wp *WorkerPool) drainPending(ctx context.Context) {
 		}
 
 		wg.Wait()
+
+		wp.mu.RLock()
+		hook := wp.onBatch
+		wp.mu.RUnlock()
+		if hook != nil {
+			hook()
+		}
 	}
 }
