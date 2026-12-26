@@ -319,6 +319,58 @@ type FavoriteMediaListResult struct {
 	Total int                `json:"total"`
 }
 
+// Playlist 表示用户创建的自定义主题画册或视频播单
+type Playlist struct {
+	ID              int64     `json:"id"`
+	Name            string    `json:"name"`
+	Description     string    `json:"description"`
+	CoverMediaID    *int64    `json:"coverMediaId"`
+	PreviewMediaIDs []int64   `json:"previewMediaIds,omitempty"`
+	ItemCount       int       `json:"itemCount"`
+	ImageCount      int       `json:"imageCount"`
+	VideoCount      int       `json:"videoCount"`
+	TotalSizeBytes  int64     `json:"totalSizeBytes"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+// PlaylistDetail 聚合画册统计信息与分页媒体条目（含原套图/Coser 溯源上下文）
+type PlaylistDetail struct {
+	Playlist
+	Items []MediaWithContext `json:"items"`
+	Total int                `json:"total"`
+}
+
+type PatchPlaylistInput struct {
+	Name         *string
+	Description  *string
+	CoverMediaID *int64
+}
+
+// PromoteCollectionInput 定义将二级子模特合集拆分为独立 Coser 或划转合并至已有 Coser 的参数
+type PromoteCollectionInput struct {
+	TargetCoserID *int64
+	NewCoserName  string
+}
+
+// PromoteCollectionResult 返回二级合集拆分/划转后的目标 Coser 与迁移套图数
+type PromoteCollectionResult struct {
+	TargetCoser     CoserDetail `json:"targetCoser"`
+	MovedAlbumCount int         `json:"movedAlbumCount"`
+	SourceCoserID   int64       `json:"sourceCoserId"`
+}
+
+// ExportMediaEntry 描述流式 ZIP 打包所需的单个源文件记录及导出归档内子目录上下文
+type ExportMediaEntry struct {
+	MediaID    int64
+	RelPath    string
+	FileName   string
+	AlbumTitle string
+	IssueCode  string
+	CoserName  string
+	Section    string
+}
+
 type PatchCoserInput struct {
 	Name          *string
 	Aliases       *[]string
