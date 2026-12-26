@@ -25,6 +25,7 @@ export function smartBack(router: Router, fallbackPath = '/') {
 export type GalleryLayoutMode = 'masonry' | 'grid'
 
 const GALLERY_LAYOUT_STORAGE_KEY = 'coshub:galleryLayoutMode'
+const DISGUISED_DOCUMENT_TITLE = 'DXP4800PLUS 存储与容器监控'
 
 function loadInitialGalleryLayout(): GalleryLayoutMode {
   if (typeof window === 'undefined') return 'masonry'
@@ -35,6 +36,16 @@ function loadInitialGalleryLayout(): GalleryLayoutMode {
     // ignore storage access error
   }
   return 'masonry'
+}
+
+function pauseAllPlayingMedia() {
+  if (typeof document === 'undefined') return
+  const elements = document.querySelectorAll<HTMLMediaElement>('video, audio')
+  elements.forEach((el) => {
+    if (!el.paused) {
+      el.pause()
+    }
+  })
 }
 
 export const useUiSyncStore = defineStore('uiSync', () => {
@@ -51,7 +62,62 @@ export const useUiSyncStore = defineStore('uiSync', () => {
   const themesCache = ref<ExploreThemesResponse | null>(null)
   let themesInflight: Promise<ExploreThemesResponse> | null = null
 
+  // P4-6: 老板键毛玻璃隐私护盾与 4 位访客 PIN 门禁状态
+  const bossShieldActive = ref(false)
+  const pinEnabled = ref(false)
+  const pinLocked = ref(false)
+  let savedDocumentTitle = ''
+
+  function syncDisguisedTitle(masked: boolean) {
+    if (typeof document === 'undefined') return
+    if (masked) {
+      if (document.title !== DISGUISED_DOCUMENT_TITLE) {
+        savedDocumentTitle = document.title || 'CosHub'
+        document.title = DISGUISED_DOCUMENT_TITLE
+      }
+    } else if (savedDocumentTitle && document.title === DISGUISED_DOCUMENT_TITLE) {
+      document.title = savedDocumentTitle
+    }
+  }
+
+  function activateBossShield() {
+    if (bossShieldActive.value) return
+    pauseAllPlayingMedia()
+    commandPaletteOpen.value = false
+    bossShieldActive.value = true
+    syncDisguisedTitle(true)
+  }
+
+  function deactivateBossShield() {
+    bossShieldActive.value = false
+    if (!pinLocked.value) {
+      syncDisguisedTitle(false)
+    }
+  }
+
+  function toggleBossShield() {
+    if (bossShieldActive.value) {
+      deactivateBossShield()
+    } else {
+      activateBossShield()
+    }
+  }
+
+  function setPinStatus(enabled: boolean, unlocked: boolean) {
+    pinEnabled.value = enabled
+    const nextLocked = enabled && !unlocked
+    pinLocked.value = nextLocked
+    if (nextLocked) {
+      pauseAllPlayingMedia()
+      commandPaletteOpen.value = false
+      syncDisguisedTitle(true)
+    } else if (!bossShieldActive.value) {
+      syncDisguisedTitle(false)
+    }
+  }
+
   function openCommandPalette() {
+    if (pinLocked.value || bossShieldActive.value) return
     commandPaletteOpen.value = true
   }
 
@@ -175,6 +241,9 @@ export const useUiSyncStore = defineStore('uiSync', () => {
     galleryLayout,
     commandPaletteOpen,
     themesCache,
+    bossShieldActive,
+    pinEnabled,
+    pinLocked,
     albumPatches,
     coserPatches,
     setDetailHeader,
@@ -185,6 +254,10 @@ export const useUiSyncStore = defineStore('uiSync', () => {
     closeCommandPalette,
     ensureThemesLoaded,
     invalidateThemesCache,
+    activateBossShield,
+    deactivateBossShield,
+    toggleBossShield,
+    setPinStatus,
     patchAlbumCache,
     clearFreshAlbumPatches,
     patchCoserCache,

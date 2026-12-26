@@ -12,6 +12,7 @@ import {
   Clock,
   Film,
   Image as ImageIcon,
+  Shield,
 } from '@lucide/vue'
 import {
   fetchGlobalSearch,
@@ -141,10 +142,21 @@ const quickActions = [
   {
     key: 'quick-library',
     label: '前往归档解压与维护中心',
-    hint: '队列/扫描',
+    hint: '队列/治理',
     icon: HardDrive,
     accentClass: 'text-sky-400',
     run: () => navigateTo('/library'),
+  },
+  {
+    key: 'quick-boss-shield',
+    label: '开启老板键毛玻璃隐私护盾',
+    hint: '快捷键 `',
+    icon: Shield,
+    accentClass: 'text-emerald-400',
+    run: () => {
+      uiSyncStore.closeCommandPalette()
+      uiSyncStore.activateBossShield()
+    },
   },
 ]
 

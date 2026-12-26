@@ -15,6 +15,7 @@ import (
 	"github.com/dengniSLM/coshub/backend/internal/api"
 	"github.com/dengniSLM/coshub/backend/internal/archive"
 	"github.com/dengniSLM/coshub/backend/internal/config"
+	"github.com/dengniSLM/coshub/backend/internal/maintenance"
 	"github.com/dengniSLM/coshub/backend/internal/media"
 	"github.com/dengniSLM/coshub/backend/internal/scanner"
 	"github.com/dengniSLM/coshub/backend/internal/store"
@@ -53,6 +54,7 @@ func main() {
 	var st *store.Store
 	var scanEngine *scanner.Engine
 	var archiveMgr *archive.Manager
+	var maintMgr *maintenance.Manager
 	if cfg.DatabaseURL != "" {
 		initCtx, cancel := context.WithTimeout(appCtx, 15*time.Second)
 		var err error
@@ -91,14 +93,40 @@ func main() {
 			archive.WithMinFreeDiskPercent(cfg.MinFreeDiskPercent),
 		)
 		archiveMgr.Start(appCtx)
+
+		maintMgr = maintenance.NewManager(
+			st,
+			scanEngine,
+			func() bool {
+				return archiveMgr != nil && archiveMgr.Status().Running
+			},
+			cfg.CacheRoot,
+			cfg.Version,
+			logger,
+		)
+		loadCtx, loadCancel := context.WithTimeout(appCtx, 5*time.Second)
+		if err := maintMgr.LoadFromStore(loadCtx); err != nil {
+			logger.Warn("加载系统持久化配置失败，使用默认值继续启动", "error", err)
+		}
+		loadCancel()
+		maintMgr.Start(appCtx)
 	} else {
 		logger.Warn("未配置 DATABASE_URL，服务以无数据库模式启动")
+		maintMgr = maintenance.NewManager(nil, nil, nil, cfg.CacheRoot, cfg.Version, logger)
 	}
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           api.NewRouter(cfg, st, scanEngine, mediaProc, logger, api.WithArchiveManager(archiveMgr)),
+		Addr: addr,
+		Handler: api.NewRouter(
+			cfg,
+			st,
+			scanEngine,
+			mediaProc,
+			logger,
+			api.WithArchiveManager(archiveMgr),
+			api.WithMaintenanceManager(maintMgr),
+		),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/dengniSLM/coshub/backend/internal/archive"
 	"github.com/dengniSLM/coshub/backend/internal/config"
+	"github.com/dengniSLM/coshub/backend/internal/maintenance"
 	"github.com/dengniSLM/coshub/backend/internal/media"
 	"github.com/dengniSLM/coshub/backend/internal/scanner"
 	"github.com/dengniSLM/coshub/backend/internal/store"
@@ -27,6 +28,7 @@ type Server struct {
 	scanner    *scanner.Engine
 	media      *media.Processor
 	archiveMgr *archive.Manager
+	maintMgr   *maintenance.Manager
 	logger     *slog.Logger
 	startedAt  time.Time
 }
@@ -38,6 +40,13 @@ type RouterOption func(*Server)
 func WithArchiveManager(mgr *archive.Manager) RouterOption {
 	return func(s *Server) {
 		s.archiveMgr = mgr
+	}
+}
+
+// WithMaintenanceManager 为 HTTP 服务注入定时巡检、自动备份与访客 PIN 门禁管理器
+func WithMaintenanceManager(mgr *maintenance.Manager) RouterOption {
+	return func(s *Server) {
+		s.maintMgr = mgr
 	}
 }
 
@@ -79,7 +88,23 @@ func NewRouter(cfg config.Config, st *store.Store, sc *scanner.Engine, mp *media
 	r.Use(srv.corsMiddleware)
 
 	r.Route("/api/v1", func(apiRouter chi.Router) {
+		apiRouter.Use(srv.pinAuthMiddleware)
+
 		apiRouter.Get("/health", srv.handleHealth)
+		apiRouter.Get("/auth/status", srv.handleAuthStatus)
+		apiRouter.Post("/auth/unlock", srv.handleAuthUnlock)
+		apiRouter.Post("/auth/lock", srv.handleAuthLock)
+
+		apiRouter.Get("/system/settings", srv.handleGetSystemSettings)
+		apiRouter.Patch("/system/settings", srv.handleUpdateSystemSettings)
+		apiRouter.Post("/system/pin", srv.handleUpdateVisitorPin)
+		apiRouter.Get("/system/backups", srv.handleListBackups)
+		apiRouter.Post("/system/backups", srv.handleCreateBackupSnapshot)
+		apiRouter.Get("/system/backups/export", srv.handleExportMetadataJSON)
+		apiRouter.Post("/system/backups/import", srv.handleImportMetadataJSON)
+		apiRouter.Get("/system/backups/{name}/download", srv.handleDownloadBackupSnapshot)
+		apiRouter.Post("/system/backups/{name}/restore", srv.handleRestoreBackupSnapshot)
+		apiRouter.Delete("/system/backups/{name}", srv.handleDeleteBackupSnapshot)
 
 		apiRouter.Get("/explore/overview", srv.handleExploreOverview)
 		apiRouter.Get("/explore/themes", srv.handleExploreThemes)

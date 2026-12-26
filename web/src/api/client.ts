@@ -456,13 +456,62 @@ export interface ArchiveInspectResult {
   entries: ArchiveInspectEntry[]
 }
 
+export interface AuthStatusResponse {
+  pinEnabled: boolean
+  unlocked: boolean
+  ok?: boolean
+}
+
+export interface SystemSettingsStatus {
+  autoScanIntervalMin: number
+  lastAutoScanAt?: string
+  nextAutoScanAt?: string
+  autoScanRunCount: number
+  autoBackupEnabled: boolean
+  autoBackupIntervalHours: number
+  autoBackupKeepCount: number
+  lastAutoBackupAt?: string
+  lastAutoBackupFile?: string
+  backupDir: string
+  pinEnabled: boolean
+}
+
+export interface BackupSummaryCounts {
+  cosers: number
+  albums: number
+  mediaItems: number
+  playlists: number
+  archivePasswords: number
+}
+
+export interface BackupFileEntry {
+  fileName: string
+  sizeBytes: number
+  createdAt: string
+  isAuto: boolean
+  summary?: BackupSummaryCounts
+}
+
+export interface BackupRestoreResult {
+  cosersRestored: number
+  albumsRestored: number
+  albumsSkipped: number
+  mediaRestored: number
+  mediaSkipped: number
+  playlistsRestored: number
+  passwordsRestored: number
+}
+
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
   if (!res.ok) {
     let msg = `请求失败 (HTTP ${res.status})`
     try {
-      const errBody = (await res.json()) as { error?: string }
+      const errBody = (await res.json()) as { error?: string; pinLocked?: boolean }
       if (errBody.error) msg = errBody.error
+      if (res.status === 401 && errBody.pinLocked && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('coshub:pin-locked'))
+      }
     } catch {
       // ignore json parse failure
     }
@@ -984,4 +1033,93 @@ export function deleteJunkFiles(body: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
+}
+
+export function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  return requestJSON<AuthStatusResponse>('/api/v1/auth/status')
+}
+
+export function unlockVisitorPin(pin: string): Promise<AuthStatusResponse> {
+  return requestJSON<AuthStatusResponse>('/api/v1/auth/unlock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }),
+  })
+}
+
+export function lockVisitorPin(): Promise<AuthStatusResponse> {
+  return requestJSON<AuthStatusResponse>('/api/v1/auth/lock', {
+    method: 'POST',
+  })
+}
+
+export function fetchSystemSettings(): Promise<SystemSettingsStatus> {
+  return requestJSON<SystemSettingsStatus>('/api/v1/system/settings')
+}
+
+export function patchSystemSettings(body: {
+  autoScanIntervalMin?: number
+  autoBackupEnabled?: boolean
+  autoBackupIntervalHours?: number
+  autoBackupKeepCount?: number
+}): Promise<SystemSettingsStatus> {
+  return requestJSON<SystemSettingsStatus>('/api/v1/system/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function updateVisitorPin(body: {
+  enabled: boolean
+  pin?: string
+}): Promise<{ ok: boolean; settings: SystemSettingsStatus }> {
+  return requestJSON<{ ok: boolean; settings: SystemSettingsStatus }>('/api/v1/system/pin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function fetchBackupSnapshots(): Promise<{
+  items: BackupFileEntry[]
+  total: number
+}> {
+  return requestJSON<{ items: BackupFileEntry[]; total: number }>('/api/v1/system/backups')
+}
+
+export function createBackupSnapshot(): Promise<BackupFileEntry> {
+  return requestJSON<BackupFileEntry>('/api/v1/system/backups', {
+    method: 'POST',
+  })
+}
+
+export function buildMetadataExportUrl(): string {
+  return '/api/v1/system/backups/export'
+}
+
+export function buildSnapshotDownloadUrl(fileName: string): string {
+  return `/api/v1/system/backups/${encodeURIComponent(fileName)}/download`
+}
+
+export function importMetadataJSON(rawJSON: string): Promise<BackupRestoreResult> {
+  return requestJSON<BackupRestoreResult>('/api/v1/system/backups/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: rawJSON,
+  })
+}
+
+export function restoreBackupSnapshot(fileName: string): Promise<BackupRestoreResult> {
+  return requestJSON<BackupRestoreResult>(
+    `/api/v1/system/backups/${encodeURIComponent(fileName)}/restore`,
+    { method: 'POST' },
+  )
+}
+
+export function deleteBackupSnapshot(fileName: string): Promise<{ deleted: string }> {
+  return requestJSON<{ deleted: string }>(
+    `/api/v1/system/backups/${encodeURIComponent(fileName)}`,
+    { method: 'DELETE' },
+  )
 }
